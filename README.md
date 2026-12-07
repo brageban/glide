@@ -1,37 +1,65 @@
 # Glide
 
-A small, fast mouse configurator for Windows that replaces Logitech G HUB.
+A small, fast mouse configurator for Windows and Linux that replaces Logitech G HUB.
 
 Settings are written **into the mouse** (onboard memory), so DPI, polling rate, buttons and colour work without
-Glide running, on any PC. Only multi-step macros need Glide in the tray.
+Glide running, on any PC. Only multi-step macros need Glide in the tray. One instance at a time: starting it again
+brings the open window forward.
 
 ## Use
-Run `dist\Glide\Glide.exe`. Close G HUB first (both writing to the mouse at once is undefined).
+**Windows:** run `dist\Glide\Glide.exe`. Close G HUB first (both writing to the mouse at once is undefined).
+
+**Linux:** unpack `Glide-linux-x86_64.tar.gz`, run `./install.sh` (asks for sudo once to install the udev rule
+`70-glide.rules`, which gives your user access to Logitech devices and `/dev/uinput`), replug the receiver, start
+Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.04+, Fedora 37+, current Arch.
 
 | Page | What |
 | --- | --- |
+| Devices | Every Logitech HID++ device, found automatically (receivers, USB, Bluetooth) within 5 s: connection, battery, model ID, unit ID, firmware, what Glide can set. Pick the one to configure |
 | Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them |
 | Buttons | Per button: mouse click, DPI function, media key, key combo, macro or disabled. One button must stay Left click |
-| Lighting | Fixed colour or off, per zone |
-| Macros | Script per macro (`Ctrl+C`, `text: hi`, `wait 50`, `down Shift`, `up Shift`). Optional start with Windows |
+| Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
+| Macros | Script per macro (`Ctrl+C`, `text: hi`, `wait 50`, `down Shift`, `up Shift`). Optional start at login |
 
-On first connect the mouse's original memory is backed up to `%APPDATA%\Glide\backups\`.
+On first connect each mouse's original memory is backed up to `%APPDATA%\Glide\backups\` (Linux:
+`~/.config/glide/backups/`), one file per unit ID.
 
 ## How macros work
-A macro button is stored in the mouse as one of F13–F24. Glide catches that key with a low-level keyboard hook,
-swallows it and plays the script with `SendInput`.
+A macro button is stored in the mouse as one of F13–F24. Glide catches that key and plays the script.
+- Windows: low-level keyboard hook (the key is swallowed), `SendInput`.
+- Linux: evdev reads the key (not swallowed; desktops leave F13–F24 unbound), uinput types. Works on X11 and
+  Wayland. `text:` steps type ASCII through a US layout.
 
 ## Supported mice
 Logitech HID++ 2.0 mice with onboard profiles (feature 0x8100), e.g. G Pro Wireless (tested), G305, G502, G703,
-G903, G Pro X Superlight. Other brands use their own protocols; a driver would go next to `glide/logitech/`.
+G903, G Pro X Superlight. Mice without onboard memory (MX series) show on the Devices page with what Glide can set.
+Other brands use their own protocols; a driver would go next to `glide/logitech/`.
+
+## Layout
+| Path | What |
+| --- | --- |
+| `glide/logitech/` | HID++ transport (`hidpp.py`) and onboard profiles (`onboard.py`) |
+| `glide/platform/` | OS parts: macro input (`win_input.py`, `linux_input.py`), autostart and Dynamic Lighting (`system.py`) |
+| `glide/worker.py` | Background thread: device discovery and all mouse I/O |
+| `glide/app.py` | Qt window |
+| `linux/` | udev rule, installer, Dockerfile for the Linux build |
 
 ## Build
+Windows:
 ```
 python -m venv .venv
 .venv\Scripts\python -m pip install hidapi PySide6 pyinstaller
 .venv\Scripts\python -m PyInstaller --noconfirm --windowed --onedir --name Glide --icon icon.ico run.py
 ```
-Smoke test with a mouse connected: `.venv\Scripts\python tools\shot.py <folder>` saves a screenshot per page.
+Linux (from any OS with Docker):
+```
+docker build -t glide-linux-build linux
+docker run --rm -v "$PWD:/src" glide-linux-build pyinstaller --noconfirm --windowed --onedir --name Glide run.py
+```
+On Linux, hidapi's `hidraw` module is used: its `hid` module goes through libusb and would detach the mouse.
+
+Tests: `tools/shot.py <folder>` (Windows, mouse connected: screenshot per page); `tools/linux_smoke.py` (Linux
+container: imports, backends, window).
 
 ## Sources
 Onboard profile layout and HID++ calls follow libratbag (`hidpp20.c`) and Solaar (`hidpp20.py`).

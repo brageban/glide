@@ -7,10 +7,16 @@ Feature calls are sent and answered as long reports; HID++ 1.0 errors come back 
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
-import hid
+if sys.platform.startswith("linux"):
+    # cython-hidapi's 'hid' module uses libusb on Linux, which detaches the kernel driver (the mouse would
+    # stop moving). 'hidraw' uses the kernel's hidraw nodes and leaves the mouse working.
+    import hidraw as hid
+else:
+    import hid
 
 LOGI_VID = 0x046D
 SHORT, LONG = 0x10, 0x11

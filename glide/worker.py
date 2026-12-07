@@ -164,6 +164,15 @@ class Worker(QObject):
             self.disconnected.emit(reason)
 
     # --- selected device -----------------------------------------------------------
+    @Slot()
+    def shutdown(self):
+        """Runs on the worker thread: stop the timer and release the HID handles."""
+        if self.timer:
+            self.timer.stop()
+        for rx in self.receivers.values():
+            rx.close()
+        self.receivers.clear()
+
     @Slot(str)
     def select(self, key: str):
         self.selected = key

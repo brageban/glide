@@ -1,13 +1,12 @@
 """Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
-import os
-import winreg
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMetaObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout,
@@ -16,11 +15,11 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
 from . import macros
+from .platform import system
 from .logitech.onboard import Button, parse_key_combo, key_label
 from .worker import State, start_worker
 
 APP = "Glide"
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 STYLE = """
 * { font-family: 'Segoe UI'; font-size: 10pt; color: #e6e6e6; }
@@ -303,15 +302,6 @@ class ButtonsPage(QWidget):
         return out
 
 
-def _dynamic_lighting_on() -> bool:
-    """Windows 11 Dynamic Lighting (LampArray) takes over RGB devices when this is 1."""
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Lighting") as k:
-            return winreg.QueryValueEx(k, "AmbientLightingEnabled")[0] == 1
-    except OSError:
-        return False
-
-
 class LightingPage(QWidget):
     changed = Signal()
 
@@ -326,18 +316,18 @@ class LightingPage(QWidget):
         wl.addWidget(label("Windows Dynamic Lighting is on. It drives the mouse LEDs itself (your accent colour) "
                            "and overrides the colour stored here. Turn it off for this mouse, then reconnect it."), 1)
         open_btn = QPushButton("Open Dynamic Lighting settings")
-        open_btn.clicked.connect(lambda: os.startfile("ms-settings:personalization-lighting"))
+        open_btn.clicked.connect(system.open_lighting_settings)
         wl.addWidget(open_btn)
         v.addWidget(self.warn)
         self.box = QVBoxLayout()
         v.addWidget(card(label("Colour", "h2"), label("A fixed colour per zone, stored in the mouse.", "muted"),
                          self.box))
         v.addStretch()
-        self.warn.setVisible(_dynamic_lighting_on())
+        self.warn.setVisible(system.dynamic_lighting_on())
         self.zones: list[tuple[QPushButton, QCheckBox, list]] = []
 
     def showEvent(self, e):
-        self.warn.setVisible(_dynamic_lighting_on())
+        self.warn.setVisible(system.dynamic_lighting_on())
         super().showEvent(e)
 
     def load(self, s: State):
@@ -427,9 +417,13 @@ class MacrosPage(QWidget):
         v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: …, wait <ms>, "
                                "down <key> / up <key>. Assign a macro to a button on the Buttons page.",
                                "muted"), h), 1)
-        self.autostart = QCheckBox("Start with Windows (in the tray) so macros always work")
-        self.autostart.setChecked(_autostart_enabled())
-        self.autostart.toggled.connect(_set_autostart)
+        self.problem = label("", "")
+        self.problem.setStyleSheet("color: #ff6b6b;")
+        self.problem.hide()
+        v.addWidget(self.problem)
+        self.autostart = QCheckBox(system.autostart_label())
+        self.autostart.setChecked(system.autostart_enabled())
+        self.autostart.toggled.connect(system.set_autostart)
         v.addWidget(self.autostart)
         add.clicked.connect(self._add)
         delete.clicked.connect(self._delete)
@@ -516,30 +510,6 @@ class MacrosPage(QWidget):
         steps = macros.parse(self.script.toPlainText())
         self.msg.setText("Click where it should type… playing in 3 s")
         threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
-
-
-def _autostart_enabled() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, APP)
-            return True
-    except OSError:
-        return False
-
-
-def _set_autostart(on: bool):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        if on:
-            if getattr(sys, "frozen", False):
-                cmd = f'"{sys.executable}" --tray'
-            else:
-                cmd = f'"{sys.executable.replace("python.exe", "pythonw.exe")}" -m glide --tray'
-            winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, cmd)
-        else:
-            try:
-                winreg.DeleteValue(k, APP)
-            except OSError:
-                pass
 
 
 class DevicesPage(QWidget):
@@ -651,6 +621,9 @@ class Window(QMainWindow):
         self.statusBar().showMessage("Starting…")
         self._set_editable(False)
 
+        if engine.problem:
+            self.macros.problem.setText(engine.problem)
+            self.macros.problem.show()
         self.buttons.set_macros(self.macros.data)
         self.macros.macros_changed.connect(self.buttons.set_macros)
         self.macros.macros_changed.connect(lambda _d: engine.reload())
@@ -753,6 +726,7 @@ class Window(QMainWindow):
         self._quitting = True
         self.engine.stop()
         self.tray.hide()
+        QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
         self.thread.quit()
         self.thread.wait(2000)
         QApplication.quit()

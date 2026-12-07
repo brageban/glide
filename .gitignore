@@ -6,3 +6,4 @@ __pycache__/
 backups/
 dist-next/
 build-next/
+dist-linux/

@@ -1,0 +1,11 @@
+# Glide: let the logged-in user talk to Logitech devices without root.
+# Install: sudo cp 70-glide.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+
+# HID++ to receivers and mice over USB (hidraw)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+# HID++ to Logitech mice over Bluetooth (bus 0005, vendor 046D)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", TAG+="uaccess"
+
+# Macros: hear the F13..F24 trigger keys the mouse sends, and type through a virtual keyboard
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", TAG+="uaccess"
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
