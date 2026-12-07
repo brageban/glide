@@ -131,9 +131,10 @@ class Device:
             raise HidppError(f"feature {feature_id:#06x} not supported")
         return self.rx.request(self.index, idx, fn, params)
 
-    def ping(self) -> bool:
+    def ping(self, timeout_s: float = 2.0) -> bool:
+        """A sleeping wireless mouse needs ~0.5 s to wake; an absent one fails fast with a HID++ 1.0 error."""
         try:
-            self.rx.request(self.index, 0, 1, b"\0\0\x5a", timeout_s=0.5)
+            self.rx.request(self.index, 0, 1, b"\0\0\x5a", timeout_s=timeout_s)
             return True
         except HidppError:
             return False
@@ -227,16 +228,22 @@ class Device:
     def zone_count(self) -> int:
         return self.call(COLOR_LED_EFFECTS, 0)[0]
 
-    def set_static_colour(self, rgb: tuple[int, int, int], zone: int | None = None) -> None:
-        """Fixed colour on one zone or all zones (effect 0x01 'static', not saved to the mouse)."""
-        zones = [zone] if zone is not None else range(self.zone_count())
-        for z in zones:
-            params = bytes([z, 0x01, *rgb, 0x02]).ljust(12, b"\0") + b"\x01"  # last byte: 1 = RAM only
-            self.call(COLOR_LED_EFFECTS, 3, params)
+    def effect_index(self, zone: int, effect_id: int) -> int | None:
+        """setZoneEffect takes the effect's index in the zone's list, not its ID (0x0000 off, 0x0001 fixed)."""
+        count = self.call(COLOR_LED_EFFECTS, 1, bytes([zone]))[3]
+        for i in range(count):
+            r = self.call(COLOR_LED_EFFECTS, 2, bytes([zone, i]))
+            if int.from_bytes(r[2:4], "big") == effect_id:
+                return i
+        return None
 
-    def lights_off(self) -> None:
-        for z in range(self.zone_count()):
-            self.call(COLOR_LED_EFFECTS, 3, bytes([z, 0x00]).ljust(12, b"\0") + b"\x01")
+    def set_zone_colour(self, zone: int, rgb: tuple[int, int, int] | None) -> None:
+        """Live (not stored) fixed colour, or off when rgb is None."""
+        idx = self.effect_index(zone, 0x0000 if rgb is None else 0x0001)
+        if idx is None:
+            raise HidppError(f"zone {zone} has no {'off' if rgb is None else 'fixed colour'} effect")
+        params = bytes([zone, idx, *(rgb or (0, 0, 0))]).ljust(12, b"\0") + b"\x01"
+        self.call(COLOR_LED_EFFECTS, 3, params)
 
 
 def mv_to_percent(mv: int) -> int:

@@ -41,6 +41,7 @@ class Worker(QObject):
         self.ob: onboard.Onboard | None = None
         self.state: State | None = None
         self.timer: QTimer | None = None
+        self._misses = 0
 
     @Slot()
     def start(self):
@@ -95,8 +96,11 @@ class Worker(QObject):
             self._connect()
             return
         if not self.dev.ping():
-            self._drop("Mouse switched off or out of range")
+            self._misses += 1
+            if self._misses >= 3:  # 15 s of silence; one missed ping is usually a sleeping mouse
+                self._drop("Mouse switched off or out of range.")
             return
+        self._misses = 0
         b = self.dev.battery()
         if b:
             self.battery.emit(b)
@@ -130,12 +134,9 @@ class Worker(QObject):
                 pass
             for z, rgb in change["colours"].items():
                 try:
-                    if rgb is None:
-                        self.dev.call(hidpp.COLOR_LED_EFFECTS, 3, bytes([z, 0]).ljust(12, b"\0") + b"\x01")
-                    else:
-                        self.dev.call(hidpp.COLOR_LED_EFFECTS, 3, bytes([z, 1, *rgb, 0]).ljust(12, b"\0") + b"\x01")
-                except hidpp.HidppError:
-                    pass
+                    self.dev.set_zone_colour(z, rgb)
+                except hidpp.HidppError as e:
+                    self.status.emit(f"Colour saved, but not shown live: {e}")
             self.saved.emit(self.state)
             self.status.emit("Saved to mouse. Works without this app running.")
         except hidpp.HidppError as e:
