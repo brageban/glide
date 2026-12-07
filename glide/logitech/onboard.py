@@ -245,7 +245,7 @@ class Onboard:
             raise HidppError(f"profile sector {sector:#06x} has a bad CRC")
         return Profile.parse(sector, raw, self.desc.button_count)
 
-    def backup(self, folder: Path) -> Path:
+    def backup(self, folder: Path, prefix: str = "") -> Path:
         """Dump the directory and all profile sectors (user and ROM) before any write."""
         folder.mkdir(parents=True, exist_ok=True)
         dump = {"description": self.desc.__dict__, "sectors": {}}
@@ -255,7 +255,7 @@ class Onboard:
                 dump["sectors"][f"{s:#06x}"] = read_sector(self.dev, s, self.desc.sector_size).hex()
             except HidppError:
                 pass
-        path = folder / f"backup {time.strftime('%Y-%m-%d %H%M%S')}.json"
+        path = folder / f"backup {prefix + ' ' if prefix else ''}{time.strftime('%Y-%m-%d %H%M%S')}.json"
         path.write_text(json.dumps(dump, indent=1))
         return path
 

@@ -1,4 +1,4 @@
-﻿"""Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
+"""Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
 from __future__ import annotations
 
 import sys
@@ -60,7 +60,7 @@ ACTIONS = [  # (label, factory or marker)
     ("Volume up", lambda: Button.consumer(0xE9)), ("Volume down", lambda: Button.consumer(0xEA)),
     ("Mute", lambda: Button.consumer(0xE2)), ("Play/Pause", lambda: Button.consumer(0xCD)),
     ("Next track", lambda: Button.consumer(0xB5)), ("Previous track", lambda: Button.consumer(0xB6)),
-    ("Key comboâ€¦", "key"), ("Macroâ€¦", "macro"), ("Disabled", lambda: Button.disabled()),
+    ("Key combo…", "key"), ("Macro…", "macro"), ("Disabled", lambda: Button.disabled()),
 ]
 LABELS = [a[0] for a in ACTIONS]
 
@@ -253,9 +253,9 @@ class ButtonsPage(QWidget):
         act, key, mc, _ = self.rows[i]
         desc = btn.describe()
         if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
-            act.setCurrentText("Macroâ€¦")
+            act.setCurrentText("Macro…")
         elif btn.kind() == "key":
-            act.setCurrentText("Key comboâ€¦")
+            act.setCurrentText("Key combo…")
             key.setText(key_label(btn.raw[3], btn.raw[2]))
         elif desc in LABELS:
             act.setCurrentText(desc)
@@ -270,8 +270,8 @@ class ButtonsPage(QWidget):
 
     def _show(self, i: int):
         act, key, mc, _ = self.rows[i]
-        key.setVisible(act.currentText() == "Key comboâ€¦")
-        mc.setVisible(act.currentText() == "Macroâ€¦")
+        key.setVisible(act.currentText() == "Key combo…")
+        mc.setVisible(act.currentText() == "Macro…")
 
     def _kind_changed(self, i: int):
         self._show(i)
@@ -285,13 +285,13 @@ class ButtonsPage(QWidget):
             t = act.currentText()
             if t.startswith("(keep"):
                 out.append(orig)
-            elif t == "Key comboâ€¦":
+            elif t == "Key combo…":
                 try:
                     usage, mods = parse_key_combo(key.text())
                 except ValueError as e:
                     raise ValueError(f"{name}: {e}") from None
                 out.append(Button.key(usage, mods))
-            elif t == "Macroâ€¦":
+            elif t == "Macro…":
                 trig = mc.currentData()
                 if not trig:
                     raise ValueError(f"{name}: make a macro on the Macros page first")
@@ -424,7 +424,7 @@ class MacrosPage(QWidget):
         right.addWidget(test, 0, Qt.AlignLeft)
         h.addLayout(left)
         h.addLayout(right, 1)
-        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: â€¦, wait <ms>, "
+        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: …, wait <ms>, "
                                "down <key> / up <key>. Assign a macro to a button on the Buttons page.",
                                "muted"), h), 1)
         self.autostart = QCheckBox("Start with Windows (in the tray) so macros always work")
@@ -514,7 +514,7 @@ class MacrosPage(QWidget):
         if not self._validate():
             return
         steps = macros.parse(self.script.toPlainText())
-        self.msg.setText("Click where it should typeâ€¦ playing in 3 s")
+        self.msg.setText("Click where it should type… playing in 3 s")
         threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
 
 
@@ -542,10 +542,72 @@ def _set_autostart(on: bool):
                 pass
 
 
+class DevicesPage(QWidget):
+    """Every Logitech device Glide can see, found automatically; click one to configure it."""
+    chosen = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Devices", "h1"))
+        v.addWidget(label("Found automatically: plug in a receiver or switch on a mouse and it appears within 5 s. "
+                          "Click a device to configure it.", "muted"))
+        self.list = QVBoxLayout()
+        self.list.setSpacing(10)
+        v.addLayout(self.list)
+        v.addStretch()
+        self.selected: str | None = None
+        self._last: list = []
+
+    def set_selected(self, key: str | None):
+        self.selected = key
+        self.show_devices(self._last)
+
+    def show_devices(self, infos: list):
+        self._last = infos
+        while self.list.count():
+            w = self.list.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if not infos:
+            self.list.addWidget(card(label("No Logitech device found yet. Check that the receiver is plugged in "
+                                           "and the mouse is switched on.", "muted")))
+            return
+        for i in infos:
+            f = QFrame(objectName="card")
+            sel = i.key == self.selected
+            f.setStyleSheet("QFrame#card { border: 2px solid %s; }" % ("#2b5cff" if sel else "transparent"))
+            g = QGridLayout(f)
+            g.setContentsMargins(18, 14, 18, 14)
+            dot = "#3ccf6e" if i.online else "#6d7078"
+            head = QLabel(f"<span style='color:{dot}'>●</span>&nbsp; <b>{i.name}</b>"
+                          f"&nbsp;&nbsp;<span style='color:#9a9ca3'>{i.kind}"
+                          f"{'' if i.online else ', asleep or off'}</span>")
+            g.addWidget(head, 0, 0, 1, 2)
+            rows = [("Connection", i.connection), ("Battery", i.battery or "unknown"),
+                    ("Model ID", i.model_id or "unknown"), ("Unit ID", i.unit_id or "unknown"),
+                    ("Firmware", i.firmware or "unknown"),
+                    ("Glide can set", ", ".join(i.capabilities) or "nothing")]
+            for r, (k, val) in enumerate(rows, 1):
+                g.addWidget(label(k, "muted"), r, 0)
+                vl = QLabel(val)
+                vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                g.addWidget(vl, r, 1)
+            g.setColumnStretch(1, 1)
+            if i.configurable:
+                b = QPushButton("Configuring" if sel else "Configure", objectName="" if sel else "primary")
+                b.setEnabled(not sel)
+                b.clicked.connect(lambda _c=False, k=i.key: self.chosen.emit(k))
+                g.addWidget(b, 0, 2, Qt.AlignRight)
+            self.list.addWidget(f)
+
+
 # --- window -------------------------------------------------------------------------
 class Window(QMainWindow):
     request_save = Signal(object)  # queued to the worker thread
     request_dpi = Signal(int)
+    request_select = Signal(str)
 
     def __init__(self, engine: macros.MacroEngine):
         super().__init__()
@@ -560,14 +622,14 @@ class Window(QMainWindow):
         outer.setSpacing(0)
 
         self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
-        for t in ("Sensitivity", "Buttons", "Lighting", "Macros"):
+        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros"):
             self.nav.addItem(t)
         outer.addWidget(self.nav)
 
         main = QVBoxLayout()
         main.setContentsMargins(24, 18, 24, 18)
         head = QHBoxLayout()
-        self.title = QLabel("Looking for your mouseâ€¦", objectName="h2")
+        self.title = QLabel("Looking for your mouse…", objectName="h2")
         self.batt = QLabel("", objectName="muted")
         self.save_btn = QPushButton("Save to mouse", objectName="primary", enabled=False)
         head.addWidget(self.title)
@@ -577,15 +639,16 @@ class Window(QMainWindow):
         head.addWidget(self.save_btn)
         main.addLayout(head)
 
+        self.devices = DevicesPage()
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
         self.stack = QStackedWidget()
-        for p in (self.dpi, self.buttons, self.light, self.macros):
+        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros):
             self.stack.addWidget(p)
         main.addWidget(self.stack, 1)
         outer.addLayout(main, 1)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.setCurrentRow(0)
-        self.statusBar().showMessage("Startingâ€¦")
+        self.nav.setCurrentRow(1)
+        self.statusBar().showMessage("Starting…")
         self._set_editable(False)
 
         self.buttons.set_macros(self.macros.data)
@@ -603,6 +666,9 @@ class Window(QMainWindow):
         self.worker.saved.connect(lambda _s: self.save_btn.setEnabled(False))
         self.request_save.connect(self.worker.save)
         self.request_dpi.connect(self.worker.live_dpi)
+        self.request_select.connect(self.worker.select)
+        self.worker.devices.connect(self.devices.show_devices)
+        self.devices.chosen.connect(self._choose)
         self.dpi.try_dpi.connect(self._try_dpi)
         self._dpi_timer = QTimer(self, singleShot=True, interval=120)
         self._dpi_timer.timeout.connect(lambda: self.request_dpi.emit(self._pending_dpi))
@@ -626,7 +692,17 @@ class Window(QMainWindow):
         self._pending_dpi = dpi
         self._dpi_timer.start()
 
+    def _choose(self, key: str):
+        if self.save_btn.isEnabled() and QMessageBox.question(
+                self, APP, "Unsaved changes on this mouse will be lost. Switch device?") != QMessageBox.Yes:
+            return
+        self.devices.set_selected(key)
+        self._set_editable(False)
+        self.title.setText("Loading…")
+        self.request_select.emit(key)
+
     def _connected(self, s: State):
+        self.devices.set_selected(s.key)
         self.title.setText(s.name)
         self.batt.setText(f"Battery {s.battery}" if s.battery else "")
         if s.profile is None:
@@ -643,11 +719,11 @@ class Window(QMainWindow):
         self.statusBar().showMessage(msg)
 
     def _disconnected(self, reason: str):
-        self.title.setText("No mouse")
+        self.title.setText("No mouse selected" if "found" not in reason else "No mouse")
         self.batt.setText("")
         self._set_editable(False)
         self.save_btn.setEnabled(False)
-        self.statusBar().showMessage(reason + " Retrying every 5 s.")
+        self.statusBar().showMessage(reason + " Checking again every 5 s.")
 
     def _save(self):
         try:

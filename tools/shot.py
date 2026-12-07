@@ -8,7 +8,7 @@ out = sys.argv[1]
 qa = QApplication(sys.argv); qa.setStyleSheet(app.STYLE)
 w = app.Window(macros.MacroEngine()); w.show()
 def shoot():
-    for i in range(4):
+    for i in range(5):
         w.nav.setCurrentRow(i); qa.processEvents()
         w.grab().save(f"{out}/page{i}.png")
     print("status:", w.statusBar().currentMessage(), "| title:", w.title.text(), "|", w.batt.text(), flush=True)

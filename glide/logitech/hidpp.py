@@ -1,8 +1,9 @@
-"""Minimal HID++ 2.0 transport for Logitech receivers and mice (Windows, hidapi).
+"""Minimal HID++ 2.0 transport for Logitech receivers and mice (hidapi; Windows and Linux).
 
-Windows splits the receiver's vendor interface into collections:
+Windows splits the receiver's vendor interface into two HID collections with separate paths:
 usage 0xFF00/1 = short reports (0x10, 7 bytes), usage 0xFF00/2 = long reports (0x11, 20 bytes).
-Feature calls are sent and answered as long reports.
+Linux (hidraw) has one node per interface: both report types share one path, so one handle.
+Feature calls are sent and answered as long reports; HID++ 1.0 errors come back as short reports.
 """
 from __future__ import annotations
 
@@ -18,7 +19,12 @@ SW_ID = 0x0A  # our software id (1..15), lets us tell our replies from device ev
 # Feature IDs (HID++ 2.0)
 ROOT = 0x0000
 FEATURE_SET = 0x0001
+DEVICE_INFO = 0x0003
 DEVICE_NAME = 0x0005
+REPROG_CONTROLS_V4 = 0x1B04
+DEVICE_TYPES = {0: "keyboard", 1: "remote control", 2: "numpad", 3: "mouse", 4: "touchpad", 5: "trackball",
+                6: "presenter", 7: "receiver", 8: "headset", 9: "webcam", 10: "steering wheel", 11: "joystick",
+                12: "gamepad", 13: "dock", 14: "speaker", 15: "microphone"}
 BATTERY_STATUS = 0x1000
 BATTERY_VOLTAGE = 0x1001
 UNIFIED_BATTERY = 0x1004
@@ -37,14 +43,18 @@ class Receiver:
     """One Logitech receiver (or wired/Bluetooth device) with a HID++ long-report collection."""
 
     def __init__(self, path_long: bytes, path_short: bytes | None, product: str, pid: int):
-        self.product, self.pid = product, pid
+        self.product, self.pid, self.path = product, pid, path_long
         self._long = hid.device()
         self._long.open_path(path_long)
         self._short = None
-        if path_short:
+        if path_short and path_short != path_long:
             self._short = hid.device()
             self._short.open_path(path_short)
         self._lock = threading.Lock()
+
+    @property
+    def is_receiver(self) -> bool:
+        return self.pid in RECEIVER_PIDS
 
     def close(self):
         for h in (self._long, self._short):
@@ -54,56 +64,56 @@ class Receiver:
                 except Exception:
                     pass
 
-    def _drain_short(self):
-        """Read pending short reports; return a HID++ 1.0 error for our request, if any."""
-        if not self._short:
-            return None
-        while True:
-            r = self._short.read(7, 1)  # 0 would block (cython-hidapi calls hid_read)
-            if not r:
-                return None
-            if r[2] == 0x8F:  # HID++ 1.0 error, e.g. device not connected
-                return r
+    def _reads(self, timeout_ms: int):
+        """Yield pending reports from every handle (timeout 0 would block: cython-hidapi then calls hid_read)."""
+        for h, size in ((self._long, 20), (self._short, 7)):
+            if h:
+                r = h.read(size, max(1, timeout_ms))
+                if r:
+                    yield r
 
     def request(self, dev: int, feat_idx: int, fn: int, params: bytes = b"", timeout_s: float = 1.0) -> bytes:
         """Send one feature call, return the 16 parameter bytes of the reply."""
         msg = bytes([LONG, dev, feat_idx, (fn << 4) | SW_ID]) + params
         msg = msg.ljust(20, b"\0")[:20]
         with self._lock:
-            self._drain_short()
+            while any(True for _ in self._reads(1)):  # drop stale reports
+                pass
             self._long.write(msg)
             deadline = time.monotonic() + timeout_s
             while time.monotonic() < deadline:
-                r = self._long.read(20, 50)
-                if r:
-                    if r[1] != dev:
+                for r in self._reads(25):
+                    if len(r) < 6 or r[1] != dev:
                         continue
+                    if r[0] == SHORT and r[2] == 0x8F:  # HID++ 1.0 error, e.g. device not connected
+                        raise HidppError(f"device {dev} not reachable (HID++ 1.0 error {r[5]:#x})")
                     if r[2] == 0xFF and r[3] == feat_idx and r[4] == ((fn << 4) | SW_ID):
                         raise HidppError(f"HID++ error {r[5]:#x} (feature {feat_idx}, fn {fn})")
-                    if r[2] == feat_idx and r[3] == ((fn << 4) | SW_ID):
+                    if r[0] == LONG and r[2] == feat_idx and r[3] == ((fn << 4) | SW_ID):
                         return bytes(r[4:20])
-                err = self._drain_short()
-                if err and err[1] == dev:
-                    raise HidppError(f"device {dev} not reachable (HID++ 1.0 error {err[5]:#x})")
             raise HidppError("timeout")
 
 
-def find_receivers() -> list[Receiver]:
-    longs, shorts = {}, {}
-    names = {}
+def receiver_paths() -> dict[tuple, dict]:
+    """HID++ endpoints, keyed by (pid, serial, interface): {'long', 'short', 'name', 'pid'}."""
+    out: dict[tuple, dict] = {}
     for d in hid.enumerate(LOGI_VID):
-        if d["usage_page"] != 0xFF00:
+        if d["usage_page"] not in (0xFF00, 0xFF43):  # 0xFF43: Bluetooth HID++
             continue
         key = (d["product_id"], d.get("serial_number"), d["interface_number"])
-        names[key] = d["product_string"] or f"{d['product_id']:04x}"
-        if d["usage"] == 2:
-            longs[key] = d["path"]
-        elif d["usage"] == 1:
-            shorts[key] = d["path"]
+        e = out.setdefault(key, {"pid": d["product_id"], "name": d["product_string"] or f"{d['product_id']:04x}"})
+        if d["usage"] in (2, 0x0202):
+            e["long"] = d["path"]
+        elif d["usage"] in (1, 0x0101):
+            e["short"] = d["path"]
+    return {k: v for k, v in out.items() if "long" in v}
+
+
+def find_receivers(paths: dict | None = None) -> list[Receiver]:
     out = []
-    for key, path in longs.items():
+    for e in (paths or receiver_paths()).values():
         try:
-            out.append(Receiver(path, shorts.get(key), names[key], key[0]))
+            out.append(Receiver(e["long"], e.get("short"), e["name"], e["pid"]))
         except OSError:
             pass
     return out
@@ -150,6 +160,47 @@ class Device:
         while len(out) < n:
             out += self.call(DEVICE_NAME, 1, bytes([len(out)]))
         return out[:n].decode("utf-8", "replace")
+
+    def kind(self) -> str:
+        try:
+            t = self.call(DEVICE_NAME, 2)[0]
+        except HidppError:
+            return "device"
+        return DEVICE_TYPES.get(t, "device")
+
+    def identity(self) -> dict[str, str]:
+        """Model, unit (serial-like) ID and firmware from feature 0x0003 DeviceInformation."""
+        out: dict[str, str] = {}
+        try:
+            r = self.call(DEVICE_INFO, 0)
+        except HidppError:
+            return out
+        entities = r[0]
+        out["unit_id"] = r[1:5].hex().upper()
+        pids = [r[i:i + 2].hex().upper() for i in (7, 9, 11) if r[i:i + 2] != b"\0\0"]
+        out["model_id"] = " / ".join(pids)
+        fw = []
+        for e in range(entities):
+            try:
+                f = self.call(DEVICE_INFO, 1, bytes([e]))
+            except HidppError:
+                continue
+            if f[0] in (0, 1):  # 0 main application, 1 bootloader
+                prefix = f[1:4].decode("ascii", "replace").strip("\0")
+                fw.append(f"{'app' if f[0] == 0 else 'boot'} {prefix}{f[4]:02X}.{f[5]:02X}.B{f[6]:02X}{f[7]:02X}")
+        out["firmware"] = ", ".join(fw)
+        return out
+
+    def capabilities(self) -> list[str]:
+        caps = []
+        for fid, label in ((ADJUSTABLE_DPI, "DPI"), (REPORT_RATE, "polling rate"), (ONBOARD_PROFILES, "onboard memory"),
+                           (COLOR_LED_EFFECTS, "lighting"), (RGB_EFFECTS, "RGB"), (REPROG_CONTROLS_V4, "button diversion")):
+            try:
+                if self.has(fid):
+                    caps.append(label)
+            except HidppError:
+                pass
+        return caps
 
     # --- DPI (0x2201) -----------------------------------------------------
     def dpi_list(self, sensor: int = 0) -> list[int]:
