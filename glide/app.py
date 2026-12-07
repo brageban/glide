@@ -1,0 +1,685 @@
+"""Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import winreg
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+                               QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QSlider, QSpinBox,
+                               QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
+
+from . import macros
+from .logitech.onboard import Button, parse_key_combo, key_label
+from .worker import State, start_worker
+
+APP = "Glide"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+STYLE = """
+* { font-family: 'Segoe UI'; font-size: 10pt; color: #e6e6e6; }
+QMainWindow, QWidget#root { background: #1b1c1f; }
+QListWidget#nav { background: #141518; border: none; padding-top: 8px; }
+QListWidget#nav::item { padding: 10px 18px; border-radius: 6px; margin: 2px 8px; }
+QListWidget#nav::item:selected { background: #2b5cff; color: white; }
+QListWidget#nav::item:hover:!selected { background: #24262b; }
+QFrame#card { background: #232429; border-radius: 10px; }
+QLabel#h1 { font-size: 15pt; font-weight: 600; }
+QLabel#h2 { font-size: 11pt; font-weight: 600; }
+QLabel#muted { color: #9a9ca3; }
+QPushButton { background: #2c2e34; border: 1px solid #3a3d44; border-radius: 6px; padding: 6px 14px; }
+QPushButton:hover { background: #34373e; }
+QPushButton#primary { background: #2b5cff; border: none; color: white; font-weight: 600; }
+QPushButton#primary:disabled { background: #2c2e34; color: #6d7078; }
+QSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
+    padding: 4px 6px; selection-background-color: #2b5cff; }
+QComboBox QAbstractItemView { background: #17181b; selection-background-color: #2b5cff; }
+QSlider::groove:horizontal { height: 4px; background: #3a3d44; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #2b5cff; border-radius: 2px; }
+QSlider::handle:horizontal { background: white; width: 14px; margin: -6px 0; border-radius: 7px; }
+QStatusBar { background: #141518; color: #9a9ca3; }
+QRadioButton::indicator, QCheckBox::indicator { width: 14px; height: 14px; border: 2px solid #5a5d66; background: #17181b; }
+QRadioButton::indicator { border-radius: 9px; }
+QCheckBox::indicator { border-radius: 4px; }
+QRadioButton::indicator:checked, QCheckBox::indicator:checked { background: #2b5cff; border-color: #2b5cff; }
+QListWidget { outline: none; }
+"""
+
+ACTIONS = [  # (label, factory or marker)
+    ("Left click", lambda: Button.mouse(1)), ("Right click", lambda: Button.mouse(2)),
+    ("Middle click", lambda: Button.mouse(4)), ("Back", lambda: Button.mouse(8)),
+    ("Forward", lambda: Button.mouse(16)),
+    ("Cycle DPI", lambda: Button.special(0x05)), ("Next DPI", lambda: Button.special(0x03)),
+    ("Previous DPI", lambda: Button.special(0x04)), ("DPI shift (hold)", lambda: Button.special(0x07)),
+    ("Volume up", lambda: Button.consumer(0xE9)), ("Volume down", lambda: Button.consumer(0xEA)),
+    ("Mute", lambda: Button.consumer(0xE2)), ("Play/Pause", lambda: Button.consumer(0xCD)),
+    ("Next track", lambda: Button.consumer(0xB5)), ("Previous track", lambda: Button.consumer(0xB6)),
+    ("Key combo…", "key"), ("Macro…", "macro"), ("Disabled", lambda: Button.disabled()),
+]
+LABELS = [a[0] for a in ACTIONS]
+
+
+def card(*widgets_or_layouts) -> QFrame:
+    f = QFrame(objectName="card")
+    v = QVBoxLayout(f)
+    v.setContentsMargins(18, 16, 18, 16)
+    v.setSpacing(10)
+    for w in widgets_or_layouts:
+        (v.addLayout if hasattr(w, "addWidget") and not isinstance(w, QWidget) else v.addWidget)(w)
+    return f
+
+
+def label(text: str, obj: str = "") -> QLabel:
+    l = QLabel(text)
+    if obj:
+        l.setObjectName(obj)
+    l.setWordWrap(True)
+    return l
+
+
+def app_icon() -> QIcon:
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#2b5cff"))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(14, 4, 36, 56, 18, 18)
+    p.setBrush(QColor("white"))
+    p.drawRoundedRect(30, 12, 4, 12, 2, 2)
+    p.end()
+    return QIcon(pm)
+
+
+# --- pages --------------------------------------------------------------------------
+class DpiPage(QWidget):
+    changed = Signal()
+    try_dpi = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Sensitivity", "h1"))
+        self.grid = QGridLayout()
+        self.grid.setHorizontalSpacing(14)
+        self.group = QButtonGroup(self)
+        self.spins: list[QSpinBox] = []
+        self.sliders: list[QSlider] = []
+        self.grid.addWidget(label("Default", "muted"), 0, 0)
+        self.grid.addWidget(label("Stage", "muted"), 0, 1)
+        self.grid.addWidget(label("DPI", "muted"), 0, 2)
+        for i in range(5):
+            r = QRadioButton()
+            self.group.addButton(r, i)
+            sp = QSpinBox(minimumWidth=90, buttonSymbols=QSpinBox.NoButtons, keyboardTracking=False)
+            sl = QSlider(Qt.Horizontal)
+            sp.valueChanged.connect(lambda val, s=sl: (s.blockSignals(True), s.setValue(val), s.blockSignals(False)))
+            sl.valueChanged.connect(lambda val, s=sp: s.setValue(self._snap(val)))
+            sp.valueChanged.connect(lambda _v, i=i: self._edited(i))
+            self.grid.addWidget(r, i + 1, 0, Qt.AlignCenter)
+            self.grid.addWidget(QLabel(f"{i + 1}"), i + 1, 1)
+            self.grid.addWidget(sp, i + 1, 2)
+            self.grid.addWidget(sl, i + 1, 3)
+            self.spins.append(sp)
+            self.sliders.append(sl)
+        self.group.idToggled.connect(lambda i, on: on and self._edited(i))
+        self.grid.setColumnStretch(3, 1)
+        self.live = label("", "muted")
+        v.addWidget(card(label("DPI stages", "h2"),
+                         label("The DPI button cycles through these. Changes apply to the mouse as you edit; "
+                               "Save to mouse keeps them after power-off.", "muted"),
+                         self.grid, self.live))
+
+        row = QHBoxLayout()
+        self.shift = QComboBox()
+        self.shift.addItems([f"Stage {i + 1}" for i in range(5)])
+        self.rate = QComboBox()
+        self.shift.currentIndexChanged.connect(self.changed)
+        self.rate.currentIndexChanged.connect(self.changed)
+        row.addWidget(QLabel("DPI shift (hold) uses"))
+        row.addWidget(self.shift)
+        row.addSpacing(30)
+        row.addWidget(QLabel("Polling rate"))
+        row.addWidget(self.rate)
+        row.addStretch()
+        v.addWidget(card(label("More", "h2"), row))
+        v.addStretch()
+        self.step = 50
+        self._loading = False
+
+    def _snap(self, val: int) -> int:
+        return round(val / self.step) * self.step
+
+    def _edited(self, i: int):
+        if self._loading:
+            return
+        self.changed.emit()
+        d = self.group.checkedId()
+        if d >= 0:
+            self.try_dpi.emit(self.spins[d].value())
+            self.live.setText(f"Mouse now at {self.spins[d].value()} DPI (stage {d + 1}).")
+
+    def load(self, s: State):
+        self._loading = True
+        lo, hi, self.step = s.dpi_range
+        for sp, sl in zip(self.spins, self.sliders):
+            sp.setRange(lo, hi)
+            sp.setSingleStep(self.step)
+            sl.setRange(lo, hi)
+            sl.setSingleStep(self.step)
+            sl.setPageStep(self.step * 8)
+        p = s.profile
+        for i in range(5):
+            self.spins[i].setValue(p.dpis[i] if p.dpis[i] else lo)
+        self.group.button(min(p.dpi_default_index, 4)).setChecked(True)
+        self.shift.setCurrentIndex(min(p.dpi_shift_index, 4))
+        self.rate.clear()
+        for ms in s.report_rates or [1, 2, 4, 8]:
+            self.rate.addItem(f"{1000 // ms} Hz", ms)
+        self.rate.setCurrentIndex(max(0, self.rate.findData(p.report_rate_ms)))
+        self.live.setText(f"Mouse now at {s.live_dpi} DPI.")
+        self._loading = False
+
+    def values(self) -> dict:
+        return {"dpis": [sp.value() for sp in self.spins], "dpi_default_index": max(0, self.group.checkedId()),
+                "dpi_shift_index": self.shift.currentIndex(), "report_rate_ms": self.rate.currentData() or 1}
+
+
+class ButtonsPage(QWidget):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Buttons", "h1"))
+        self.grid = QGridLayout()
+        self.grid.setHorizontalSpacing(14)
+        self.grid.setColumnStretch(2, 1)
+        self.rows: list[tuple[QComboBox, QLineEdit, QComboBox, Button]] = []
+        v.addWidget(card(label("Stored in the mouse", "h2"),
+                         label("Key combos and media keys work on any PC. Macros (several steps, text, delays) "
+                               "need this app running in the tray.", "muted"),
+                         self.grid))
+        v.addStretch()
+        self._macros: dict = {}
+
+    def set_macros(self, m: dict):
+        self._macros = m
+        for _a, _k, mc, _orig in self.rows:
+            cur = mc.currentData()
+            mc.blockSignals(True)
+            mc.clear()
+            for key in macros.TRIGGER_KEYS:
+                if key in m:
+                    mc.addItem(m[key].get("name") or key, key)
+            mc.setCurrentIndex(max(0, mc.findData(cur)))
+            mc.blockSignals(False)
+
+    def load(self, s: State):
+        while self.grid.count():
+            w = self.grid.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        self.rows = []
+        for i, (name, btn) in enumerate(zip(s.button_names, s.profile.buttons)):
+            act = QComboBox()
+            act.addItems(LABELS)
+            key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S")
+            mc = QComboBox()
+            self.grid.addWidget(QLabel(name), i, 0)
+            self.grid.addWidget(act, i, 1)
+            self.grid.addWidget(key, i, 2)
+            self.grid.addWidget(mc, i, 2)
+            self.rows.append((act, key, mc, btn))
+            self._select(i, btn)
+            act.currentIndexChanged.connect(lambda _x, i=i: self._kind_changed(i))
+            key.textEdited.connect(self.changed)
+            mc.currentIndexChanged.connect(self.changed)
+        self.set_macros(self._macros)
+        for i, (_a, _k, mc, btn) in enumerate(self.rows):
+            if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values():
+                trig = next(k for k, u in macros.TRIGGER_USAGE.items() if u == btn.raw[3])
+                mc.setCurrentIndex(max(0, mc.findData(trig)))
+
+    def _select(self, i: int, btn: Button):
+        act, key, mc, _ = self.rows[i]
+        desc = btn.describe()
+        if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
+            act.setCurrentText("Macro…")
+        elif btn.kind() == "key":
+            act.setCurrentText("Key combo…")
+            key.setText(key_label(btn.raw[3], btn.raw[2]))
+        elif desc in LABELS:
+            act.setCurrentText(desc)
+        elif btn.kind() == "special" and btn.raw[1] == 0x07:
+            act.setCurrentText("DPI shift (hold)")
+        elif btn.kind() == "disabled":
+            act.setCurrentText("Disabled")
+        else:
+            act.addItem(f"(keep: {desc})")
+            act.setCurrentIndex(act.count() - 1)
+        self._show(i)
+
+    def _show(self, i: int):
+        act, key, mc, _ = self.rows[i]
+        key.setVisible(act.currentText() == "Key combo…")
+        mc.setVisible(act.currentText() == "Macro…")
+
+    def _kind_changed(self, i: int):
+        self._show(i)
+        self.changed.emit()
+
+    def values(self) -> list[Button]:
+        """Raises ValueError with a readable message."""
+        out = []
+        for (act, key, mc, orig), name in zip(self.rows, [self.grid.itemAtPosition(i, 0).widget().text()
+                                                         for i in range(len(self.rows))]):
+            t = act.currentText()
+            if t.startswith("(keep"):
+                out.append(orig)
+            elif t == "Key combo…":
+                try:
+                    usage, mods = parse_key_combo(key.text())
+                except ValueError as e:
+                    raise ValueError(f"{name}: {e}") from None
+                out.append(Button.key(usage, mods))
+            elif t == "Macro…":
+                trig = mc.currentData()
+                if not trig:
+                    raise ValueError(f"{name}: make a macro on the Macros page first")
+                out.append(Button.key(macros.TRIGGER_USAGE[trig]))
+            else:
+                out.append(dict(ACTIONS)[t]())
+        if not any(b.raw == Button.mouse(1).raw for b in out):
+            raise ValueError("No button is set to Left click. Keep one, or you cannot click.")
+        return out
+
+
+class LightingPage(QWidget):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Lighting", "h1"))
+        self.box = QVBoxLayout()
+        v.addWidget(card(label("Colour", "h2"),
+                         label("A fixed colour per zone, stored in the mouse. If the colour does not stick, "
+                               "turn off Windows Settings > Personalization > Dynamic Lighting for this mouse.",
+                               "muted"),
+                         self.box))
+        v.addStretch()
+        self.zones: list[tuple[QPushButton, QCheckBox, list]] = []
+
+    def load(self, s: State):
+        while self.box.count():
+            item = self.box.takeAt(0)
+            if item.layout():
+                while item.layout().count():
+                    w = item.layout().takeAt(0).widget()
+                    if w:
+                        w.deleteLater()
+        self.zones = []
+        names = ["Main", "Logo"]
+        for z in range(s.zones):
+            rgb = s.profile.led_rgb(z)
+            colour = list(rgb or (43, 92, 255))
+            b = QPushButton(fixedSize=QSize(70, 28))
+            off = QCheckBox("Off")
+            off.setChecked(s.profile.led(z)[0] == 0)
+            row = QHBoxLayout()
+            row.addWidget(QLabel(names[z] if z < 2 else f"Zone {z + 1}"), 0)
+            row.addWidget(b)
+            row.addWidget(off)
+            if rgb is None and s.profile.led(z)[0] not in (0, 1):
+                row.addWidget(label("now an animated effect; picking a colour replaces it", "muted"))
+            row.addStretch()
+            self.box.addLayout(row)
+            self.zones.append((b, off, colour))
+            self._paint(z)
+            b.clicked.connect(lambda _c=False, z=z: self._pick(z))
+            off.toggled.connect(self.changed)
+        self._touched = set()
+
+    def _paint(self, z: int):
+        b, _off, c = self.zones[z]
+        b.setStyleSheet(f"background: rgb({c[0]},{c[1]},{c[2]}); border-radius: 6px;")
+
+    def _pick(self, z: int):
+        b, off, c = self.zones[z]
+        col = QColorDialog.getColor(QColor(*c), self, "Zone colour")
+        if col.isValid():
+            c[:] = [col.red(), col.green(), col.blue()]
+            off.setChecked(False)
+            self._paint(z)
+            self._touched.add(z)
+            self.changed.emit()
+
+    def values(self) -> dict[int, tuple | None]:
+        out = {}
+        for z, (_b, off, c) in enumerate(self.zones):
+            if off.isChecked():
+                out[z] = None
+            elif z in self._touched:
+                out[z] = tuple(c)
+        return out
+
+
+class MacrosPage(QWidget):
+    macros_changed = Signal(dict)
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Macros", "h1"))
+        self.data = macros.load()
+        h = QHBoxLayout()
+        left = QVBoxLayout()
+        self.list = QListWidget(minimumWidth=170, maximumWidth=220)
+        add = QPushButton("New macro")
+        delete = QPushButton("Delete")
+        left.addWidget(self.list)
+        left.addWidget(add)
+        left.addWidget(delete)
+        right = QVBoxLayout()
+        self.name = QLineEdit(placeholderText="Name")
+        self.script = QPlainTextEdit()
+        self.script.setFont(QFont("Consolas", 10))
+        self.script.setPlaceholderText("Ctrl+C\nwait 50\ntext: hello\ndown Shift\nup Shift")
+        self.msg = label("", "muted")
+        test = QPushButton("Test (plays in 3 s)")
+        right.addWidget(self.name)
+        right.addWidget(self.script, 1)
+        right.addWidget(self.msg)
+        right.addWidget(test, 0, Qt.AlignLeft)
+        h.addLayout(left)
+        h.addLayout(right, 1)
+        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: …, wait <ms>, "
+                               "down <key> / up <key>. Assign a macro to a button on the Buttons page.",
+                               "muted"), h), 1)
+        self.autostart = QCheckBox("Start with Windows (in the tray) so macros always work")
+        self.autostart.setChecked(_autostart_enabled())
+        self.autostart.toggled.connect(_set_autostart)
+        v.addWidget(self.autostart)
+        add.clicked.connect(self._add)
+        delete.clicked.connect(self._delete)
+        test.clicked.connect(self._test)
+        self.list.currentRowChanged.connect(self._show)
+        self.name.textEdited.connect(self._edit)
+        self.script.textChanged.connect(self._edit)
+        self._fill()
+
+    def _fill(self, select: str | None = None):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for k in macros.TRIGGER_KEYS:
+            if k in self.data:
+                it = QListWidgetItem(self.data[k].get("name") or k)
+                it.setData(Qt.UserRole, k)
+                self.list.addItem(it)
+        self.list.blockSignals(False)
+        keys = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+        self.list.setCurrentRow(keys.index(select) if select in keys else (0 if keys else -1))
+        self._show(self.list.currentRow())
+
+    def _current(self) -> str | None:
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def _show(self, _row: int):
+        k = self._current()
+        enabled = k is not None
+        for w in (self.name, self.script):
+            w.setEnabled(enabled)
+            w.blockSignals(True)
+        self.name.setText(self.data[k]["name"] if enabled else "")
+        self.script.setPlainText(self.data[k]["script"] if enabled else "")
+        for w in (self.name, self.script):
+            w.blockSignals(False)
+        self._validate()
+
+    def _validate(self) -> bool:
+        try:
+            n = len(macros.parse(self.script.toPlainText()))
+            self.msg.setText(f"{n} step{'s' * (n != 1)}, OK" if self._current() else "")
+            self.msg.setStyleSheet("")
+            return True
+        except ValueError as e:
+            self.msg.setText(str(e))
+            self.msg.setStyleSheet("color: #ff6b6b;")
+            return False
+
+    def _edit(self):
+        k = self._current()
+        if not k:
+            return
+        self.data[k] = {"name": self.name.text().strip() or k, "script": self.script.toPlainText()}
+        self.list.currentItem().setText(self.data[k]["name"])
+        self._validate()
+        macros.save(self.data)
+        self.macros_changed.emit(self.data)
+
+    def _add(self):
+        free = [k for k in macros.TRIGGER_KEYS if k not in self.data]
+        if not free:
+            QMessageBox.information(self, APP, "All 12 macro slots are used.")
+            return
+        k = free[0]
+        self.data[k] = {"name": f"Macro {len(self.data) + 1}", "script": ""}
+        macros.save(self.data)
+        self._fill(k)
+        self.macros_changed.emit(self.data)
+        self.name.setFocus()
+        self.name.selectAll()
+
+    def _delete(self):
+        k = self._current()
+        if k and QMessageBox.question(self, APP, f"Delete macro '{self.data[k]['name']}'?") == QMessageBox.Yes:
+            del self.data[k]
+            macros.save(self.data)
+            self._fill()
+            self.macros_changed.emit(self.data)
+
+    def _test(self):
+        if not self._validate():
+            return
+        steps = macros.parse(self.script.toPlainText())
+        self.msg.setText("Click where it should type… playing in 3 s")
+        threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
+
+
+def _autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, APP)
+            return True
+    except OSError:
+        return False
+
+
+def _set_autostart(on: bool):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            if getattr(sys, "frozen", False):
+                cmd = f'"{sys.executable}" --tray'
+            else:
+                cmd = f'"{sys.executable.replace("python.exe", "pythonw.exe")}" -m glide --tray'
+            winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, cmd)
+        else:
+            try:
+                winreg.DeleteValue(k, APP)
+            except OSError:
+                pass
+
+
+# --- window -------------------------------------------------------------------------
+class Window(QMainWindow):
+    request_save = Signal(object)  # queued to the worker thread
+    request_dpi = Signal(int)
+
+    def __init__(self, engine: macros.MacroEngine):
+        super().__init__()
+        self.engine = engine
+        self.setWindowTitle(APP)
+        self.setWindowIcon(app_icon())
+        self.resize(900, 600)
+        root = QWidget(objectName="root")
+        self.setCentralWidget(root)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
+        for t in ("Sensitivity", "Buttons", "Lighting", "Macros"):
+            self.nav.addItem(t)
+        outer.addWidget(self.nav)
+
+        main = QVBoxLayout()
+        main.setContentsMargins(24, 18, 24, 18)
+        head = QHBoxLayout()
+        self.title = QLabel("Looking for your mouse…", objectName="h2")
+        self.batt = QLabel("", objectName="muted")
+        self.save_btn = QPushButton("Save to mouse", objectName="primary", enabled=False)
+        head.addWidget(self.title)
+        head.addWidget(self.batt)
+        head.addStretch()
+        head.addWidget(self.save_btn)
+        main.addLayout(head)
+
+        self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
+        self.stack = QStackedWidget()
+        for p in (self.dpi, self.buttons, self.light, self.macros):
+            self.stack.addWidget(p)
+        main.addWidget(self.stack, 1)
+        outer.addLayout(main, 1)
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        self.statusBar().showMessage("Starting…")
+        self._set_editable(False)
+
+        self.buttons.set_macros(self.macros.data)
+        self.macros.macros_changed.connect(self.buttons.set_macros)
+        self.macros.macros_changed.connect(lambda _d: engine.reload())
+        for p in (self.dpi, self.buttons, self.light):
+            p.changed.connect(lambda: self.save_btn.setEnabled(True))
+        self.save_btn.clicked.connect(self._save)
+
+        self.worker, self.thread = start_worker()
+        self.worker.connected.connect(self._connected)
+        self.worker.disconnected.connect(self._disconnected)
+        self.worker.status.connect(lambda m: self.statusBar().showMessage(m))
+        self.worker.battery.connect(lambda b: self.batt.setText(f"Battery {b}"))
+        self.worker.saved.connect(lambda _s: self.save_btn.setEnabled(False))
+        self.request_save.connect(self.worker.save)
+        self.request_dpi.connect(self.worker.live_dpi)
+        self.dpi.try_dpi.connect(self._try_dpi)
+        self._dpi_timer = QTimer(self, singleShot=True, interval=120)
+        self._dpi_timer.timeout.connect(lambda: self.request_dpi.emit(self._pending_dpi))
+        self._pending_dpi = 0
+
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        menu = QMenu()
+        menu.addAction(QAction("Open", self, triggered=self.show_front))
+        menu.addAction(QAction("Quit", self, triggered=self.quit))
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: r == QSystemTrayIcon.Trigger and self.show_front())
+        self.tray.setToolTip(APP)
+        self.tray.show()
+        self._quitting = False
+
+    def _set_editable(self, on: bool):
+        for p in (self.dpi, self.buttons, self.light):
+            p.setEnabled(on)
+
+    def _try_dpi(self, dpi: int):
+        self._pending_dpi = dpi
+        self._dpi_timer.start()
+
+    def _connected(self, s: State):
+        self.title.setText(s.name)
+        self.batt.setText(f"Battery {s.battery}" if s.battery else "")
+        if s.profile is None:
+            self.statusBar().showMessage("This mouse has no onboard memory; only live DPI works.")
+            return
+        self.dpi.load(s)
+        self.buttons.load(s)
+        self.light.load(s)
+        self._set_editable(True)
+        self.save_btn.setEnabled(False)
+        msg = "Connected."
+        if s.backup:
+            msg += f" Original mouse settings backed up to {s.backup}"
+        self.statusBar().showMessage(msg)
+
+    def _disconnected(self, reason: str):
+        self.title.setText("No mouse")
+        self.batt.setText("")
+        self._set_editable(False)
+        self.save_btn.setEnabled(False)
+        self.statusBar().showMessage(reason + " Retrying every 5 s.")
+
+    def _save(self):
+        try:
+            btns = self.buttons.values()
+        except ValueError as e:
+            QMessageBox.warning(self, APP, str(e))
+            self.nav.setCurrentRow(1)
+            return
+        change = {**self.dpi.values(), "buttons": btns, "colours": self.light.values()}
+        self.save_btn.setEnabled(False)
+        self.request_save.emit(change)
+
+    def show_front(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, e):
+        if not self._quitting and self.engine.compiled:
+            e.ignore()
+            self.hide()
+            self.tray.showMessage(APP, "Still running in the tray so your macros work.", app_icon(), 2500)
+            return
+        self.quit()
+
+    def quit(self):
+        self._quitting = True
+        self.engine.stop()
+        self.tray.hide()
+        self.thread.quit()
+        self.thread.wait(2000)
+        QApplication.quit()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP)
+    app.setQuitOnLastWindowClosed(False)
+    app.setStyleSheet(STYLE)
+
+    # one instance only: a second start brings the first window forward
+    sock = QLocalSocket()
+    sock.connectToServer(APP)
+    if sock.waitForConnected(200):
+        sock.write(b"show")
+        sock.waitForBytesWritten(200)
+        return 0
+    QLocalServer.removeServer(APP)
+    server = QLocalServer()
+    server.listen(APP)
+
+    engine = macros.MacroEngine()
+    w = Window(engine)
+    server.newConnection.connect(lambda: (server.nextPendingConnection(), w.show_front()))
+    if "--tray" not in sys.argv:
+        w.show()
+    return app.exec()
