@@ -682,18 +682,49 @@ class Window(QMainWindow):
         QApplication.quit()
 
 
+_instance_lock = None  # held for the life of the process
+
+
+def _first_instance() -> bool:
+    """Atomic single-instance check: a named mutex (Windows) or an flock'd file (Linux/macOS)."""
+    global _instance_lock
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        _instance_lock = k32.CreateMutexW(None, False, f"Local\\{APP}-single-instance")
+        return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    import fcntl
+    import tempfile
+    _instance_lock = open(os.path.join(tempfile.gettempdir(), f"{APP}-{os.getuid()}.lock"), "w")
+    try:
+        fcntl.flock(_instance_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _wake_first_instance() -> None:
+    """Ask the running Glide to show its window; it may still be starting, so retry for 3 s."""
+    for _ in range(30):
+        sock = QLocalSocket()
+        sock.connectToServer(APP)
+        if sock.waitForConnected(100):
+            sock.write(b"show")
+            sock.waitForBytesWritten(500)
+            return
+        time.sleep(0.1)
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(STYLE)
 
-    # one instance only: a second start brings the first window forward
-    sock = QLocalSocket()
-    sock.connectToServer(APP)
-    if sock.waitForConnected(200):
-        sock.write(b"show")
-        sock.waitForBytesWritten(200)
+    # one instance only: a second start brings the first window forward, then exits
+    if not _first_instance():
+        _wake_first_instance()
         return 0
     QLocalServer.removeServer(APP)
     server = QLocalServer()
