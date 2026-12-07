@@ -17,7 +17,7 @@ Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.0
 | --- | --- |
 | Devices | Every Logitech HID++ device, found automatically (receivers, USB, Bluetooth) within 5 s: connection, battery, model ID, unit ID, firmware, what Glide can set. Pick the one to configure |
 | Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them |
-| Buttons | Per button: mouse click, DPI function, media key, key combo, macro or disabled. One button must stay Left click |
+| Buttons | Per button, pick a category (Button, Function, Key combo, Macro), then the action: mouse click; DPI, media key or disabled; key combo; macro. One button must stay Left click |
 | Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
 | Macros | Script per macro (`Ctrl+C`, `text: hi`, `wait 50`, `down Shift`, `up Shift`). Optional start at login |
 

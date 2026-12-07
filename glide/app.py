@@ -50,18 +50,21 @@ QRadioButton::indicator:checked, QCheckBox::indicator:checked { background: #2b5
 QListWidget { outline: none; }
 """
 
-ACTIONS = [  # (label, factory or marker)
+MOUSE_ACTIONS = [  # (label, factory)
     ("Left click", lambda: Button.mouse(1)), ("Right click", lambda: Button.mouse(2)),
     ("Middle click", lambda: Button.mouse(4)), ("Back", lambda: Button.mouse(8)),
     ("Forward", lambda: Button.mouse(16)),
+]
+FUNCTION_ACTIONS = [
     ("Cycle DPI", lambda: Button.special(0x05)), ("Next DPI", lambda: Button.special(0x03)),
     ("Previous DPI", lambda: Button.special(0x04)), ("DPI shift (hold)", lambda: Button.special(0x07)),
     ("Volume up", lambda: Button.consumer(0xE9)), ("Volume down", lambda: Button.consumer(0xEA)),
     ("Mute", lambda: Button.consumer(0xE2)), ("Play/Pause", lambda: Button.consumer(0xCD)),
     ("Next track", lambda: Button.consumer(0xB5)), ("Previous track", lambda: Button.consumer(0xB6)),
-    ("Key combo…", "key"), ("Macro…", "macro"), ("Disabled", lambda: Button.disabled()),
+    ("Disabled", lambda: Button.disabled()),
 ]
-LABELS = [a[0] for a in ACTIONS]
+FACTORIES = dict(MOUSE_ACTIONS + FUNCTION_ACTIONS)
+CATEGORIES = ["Button", "Function", "Key combo", "Macro"]
 
 
 def card(*widgets_or_layouts) -> QFrame:
@@ -202,7 +205,7 @@ class ButtonsPage(QWidget):
         self.grid = QGridLayout()
         self.grid.setHorizontalSpacing(14)
         self.grid.setColumnStretch(2, 1)
-        self.rows: list[tuple[QComboBox, QLineEdit, QComboBox, Button]] = []
+        self.rows: list[tuple] = []
         v.addWidget(card(label("Stored in the mouse", "h2"),
                          label("Key combos and media keys work on any PC. Macros (several steps, text, delays) "
                                "need this app running in the tray.", "muted"),
@@ -210,9 +213,42 @@ class ButtonsPage(QWidget):
         v.addStretch()
         self._macros: dict = {}
 
+    def load(self, s: State):
+        while self.grid.count():
+            w = self.grid.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        self.rows = []
+        for i, (name, btn) in enumerate(zip(s.button_names, s.profile.buttons)):
+            cat = QComboBox()
+            cat.addItems(CATEGORIES)
+            mouse = QComboBox()
+            mouse.addItems([a[0] for a in MOUSE_ACTIONS])
+            func = QComboBox()
+            func.addItems([a[0] for a in FUNCTION_ACTIONS])
+            key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S")
+            mc = QComboBox()
+            self.grid.addWidget(QLabel(name), i, 0)
+            self.grid.addWidget(cat, i, 1)
+            for w in (mouse, func, key, mc):
+                self.grid.addWidget(w, i, 2)
+            self.rows.append((cat, mouse, func, key, mc, btn))
+            self._select(i, btn)
+            cat.currentIndexChanged.connect(lambda _x, i=i: self._kind_changed(i))
+            for c in (mouse, func, mc):
+                c.currentIndexChanged.connect(self.changed)
+            key.textEdited.connect(self.changed)
+        self.set_macros(self._macros)
+        for row in self.rows:
+            btn, mc = row[5], row[4]
+            if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values():
+                trig = next(k for k, u in macros.TRIGGER_USAGE.items() if u == btn.raw[3])
+                mc.setCurrentIndex(max(0, mc.findData(trig)))
+
     def set_macros(self, m: dict):
         self._macros = m
-        for _a, _k, mc, _orig in self.rows:
+        for row in self.rows:
+            mc = row[4]
             cur = mc.currentData()
             mc.blockSignals(True)
             mc.clear()
@@ -222,55 +258,34 @@ class ButtonsPage(QWidget):
             mc.setCurrentIndex(max(0, mc.findData(cur)))
             mc.blockSignals(False)
 
-    def load(self, s: State):
-        while self.grid.count():
-            w = self.grid.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        self.rows = []
-        for i, (name, btn) in enumerate(zip(s.button_names, s.profile.buttons)):
-            act = QComboBox()
-            act.addItems(LABELS)
-            key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S")
-            mc = QComboBox()
-            self.grid.addWidget(QLabel(name), i, 0)
-            self.grid.addWidget(act, i, 1)
-            self.grid.addWidget(key, i, 2)
-            self.grid.addWidget(mc, i, 2)
-            self.rows.append((act, key, mc, btn))
-            self._select(i, btn)
-            act.currentIndexChanged.connect(lambda _x, i=i: self._kind_changed(i))
-            key.textEdited.connect(self.changed)
-            mc.currentIndexChanged.connect(self.changed)
-        self.set_macros(self._macros)
-        for i, (_a, _k, mc, btn) in enumerate(self.rows):
-            if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values():
-                trig = next(k for k, u in macros.TRIGGER_USAGE.items() if u == btn.raw[3])
-                mc.setCurrentIndex(max(0, mc.findData(trig)))
-
     def _select(self, i: int, btn: Button):
-        act, key, mc, _ = self.rows[i]
+        cat, mouse, func, key, _mc, _ = self.rows[i]
         desc = btn.describe()
         if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
-            act.setCurrentText("Macro…")
+            cat.setCurrentText("Macro")
         elif btn.kind() == "key":
-            act.setCurrentText("Key combo…")
+            cat.setCurrentText("Key combo")
             key.setText(key_label(btn.raw[3], btn.raw[2]))
-        elif desc in LABELS:
-            act.setCurrentText(desc)
-        elif btn.kind() == "special" and btn.raw[1] == 0x07:
-            act.setCurrentText("DPI shift (hold)")
-        elif btn.kind() == "disabled":
-            act.setCurrentText("Disabled")
+        elif mouse.findText(desc) >= 0:
+            cat.setCurrentText("Button")
+            mouse.setCurrentText(desc)
         else:
-            act.addItem(f"(keep: {desc})")
-            act.setCurrentIndex(act.count() - 1)
+            cat.setCurrentText("Function")
+            if btn.kind() == "special" and btn.raw[1] == 0x07:
+                desc = "DPI shift (hold)"
+            elif btn.kind() == "disabled":
+                desc = "Disabled"
+            if func.findText(desc) < 0:
+                func.addItem(f"(keep: {desc})")
+                desc = f"(keep: {desc})"
+            func.setCurrentText(desc)
         self._show(i)
 
     def _show(self, i: int):
-        act, key, mc, _ = self.rows[i]
-        key.setVisible(act.currentText() == "Key combo…")
-        mc.setVisible(act.currentText() == "Macro…")
+        cat, mouse, func, key, mc, _ = self.rows[i]
+        t = cat.currentText()
+        for w, c in ((mouse, "Button"), (func, "Function"), (key, "Key combo"), (mc, "Macro")):
+            w.setVisible(t == c)
 
     def _kind_changed(self, i: int):
         self._show(i)
@@ -279,24 +294,25 @@ class ButtonsPage(QWidget):
     def values(self) -> list[Button]:
         """Raises ValueError with a readable message."""
         out = []
-        for (act, key, mc, orig), name in zip(self.rows, [self.grid.itemAtPosition(i, 0).widget().text()
-                                                         for i in range(len(self.rows))]):
-            t = act.currentText()
-            if t.startswith("(keep"):
-                out.append(orig)
-            elif t == "Key combo…":
+        for i, (cat, mouse, func, key, mc, orig) in enumerate(self.rows):
+            name = self.grid.itemAtPosition(i, 0).widget().text()
+            t = cat.currentText()
+            if t == "Button":
+                out.append(FACTORIES[mouse.currentText()]())
+            elif t == "Function":
+                f = func.currentText()
+                out.append(orig if f.startswith("(keep") else FACTORIES[f]())
+            elif t == "Key combo":
                 try:
                     usage, mods = parse_key_combo(key.text())
                 except ValueError as e:
                     raise ValueError(f"{name}: {e}") from None
                 out.append(Button.key(usage, mods))
-            elif t == "Macro…":
+            else:
                 trig = mc.currentData()
                 if not trig:
                     raise ValueError(f"{name}: make a macro on the Macros page first")
                 out.append(Button.key(macros.TRIGGER_USAGE[trig]))
-            else:
-                out.append(dict(ACTIONS)[t]())
         if not any(b.raw == Button.mouse(1).raw for b in out):
             raise ValueError("No button is set to Left click. Keep one, or you cannot click.")
         return out
