@@ -1,9 +1,10 @@
-"""Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
+﻿"""Glide: a small, fast mouse configurator (replaces G HUB for Logitech mice). DPI, polling rate, buttons, lighting and macros."""
 from __future__ import annotations
 
 import sys
 import threading
 import time
+import os
 import winreg
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -59,7 +60,7 @@ ACTIONS = [  # (label, factory or marker)
     ("Volume up", lambda: Button.consumer(0xE9)), ("Volume down", lambda: Button.consumer(0xEA)),
     ("Mute", lambda: Button.consumer(0xE2)), ("Play/Pause", lambda: Button.consumer(0xCD)),
     ("Next track", lambda: Button.consumer(0xB5)), ("Previous track", lambda: Button.consumer(0xB6)),
-    ("Key combo…", "key"), ("Macro…", "macro"), ("Disabled", lambda: Button.disabled()),
+    ("Key comboâ€¦", "key"), ("Macroâ€¦", "macro"), ("Disabled", lambda: Button.disabled()),
 ]
 LABELS = [a[0] for a in ACTIONS]
 
@@ -252,9 +253,9 @@ class ButtonsPage(QWidget):
         act, key, mc, _ = self.rows[i]
         desc = btn.describe()
         if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
-            act.setCurrentText("Macro…")
+            act.setCurrentText("Macroâ€¦")
         elif btn.kind() == "key":
-            act.setCurrentText("Key combo…")
+            act.setCurrentText("Key comboâ€¦")
             key.setText(key_label(btn.raw[3], btn.raw[2]))
         elif desc in LABELS:
             act.setCurrentText(desc)
@@ -269,8 +270,8 @@ class ButtonsPage(QWidget):
 
     def _show(self, i: int):
         act, key, mc, _ = self.rows[i]
-        key.setVisible(act.currentText() == "Key combo…")
-        mc.setVisible(act.currentText() == "Macro…")
+        key.setVisible(act.currentText() == "Key comboâ€¦")
+        mc.setVisible(act.currentText() == "Macroâ€¦")
 
     def _kind_changed(self, i: int):
         self._show(i)
@@ -284,13 +285,13 @@ class ButtonsPage(QWidget):
             t = act.currentText()
             if t.startswith("(keep"):
                 out.append(orig)
-            elif t == "Key combo…":
+            elif t == "Key comboâ€¦":
                 try:
                     usage, mods = parse_key_combo(key.text())
                 except ValueError as e:
                     raise ValueError(f"{name}: {e}") from None
                 out.append(Button.key(usage, mods))
-            elif t == "Macro…":
+            elif t == "Macroâ€¦":
                 trig = mc.currentData()
                 if not trig:
                     raise ValueError(f"{name}: make a macro on the Macros page first")
@@ -302,6 +303,15 @@ class ButtonsPage(QWidget):
         return out
 
 
+def _dynamic_lighting_on() -> bool:
+    """Windows 11 Dynamic Lighting (LampArray) takes over RGB devices when this is 1."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Lighting") as k:
+            return winreg.QueryValueEx(k, "AmbientLightingEnabled")[0] == 1
+    except OSError:
+        return False
+
+
 class LightingPage(QWidget):
     changed = Signal()
 
@@ -310,14 +320,25 @@ class LightingPage(QWidget):
         v = QVBoxLayout(self)
         v.setSpacing(14)
         v.addWidget(label("Lighting", "h1"))
+        self.warn = QFrame(objectName="card")
+        self.warn.setStyleSheet("QFrame#card { background: #3a2a12; }")
+        wl = QHBoxLayout(self.warn)
+        wl.addWidget(label("Windows Dynamic Lighting is on. It drives the mouse LEDs itself (your accent colour) "
+                           "and overrides the colour stored here. Turn it off for this mouse, then reconnect it."), 1)
+        open_btn = QPushButton("Open Dynamic Lighting settings")
+        open_btn.clicked.connect(lambda: os.startfile("ms-settings:personalization-lighting"))
+        wl.addWidget(open_btn)
+        v.addWidget(self.warn)
         self.box = QVBoxLayout()
-        v.addWidget(card(label("Colour", "h2"),
-                         label("A fixed colour per zone, stored in the mouse. If the colour does not stick, "
-                               "turn off Windows Settings > Personalization > Dynamic Lighting for this mouse.",
-                               "muted"),
+        v.addWidget(card(label("Colour", "h2"), label("A fixed colour per zone, stored in the mouse.", "muted"),
                          self.box))
         v.addStretch()
+        self.warn.setVisible(_dynamic_lighting_on())
         self.zones: list[tuple[QPushButton, QCheckBox, list]] = []
+
+    def showEvent(self, e):
+        self.warn.setVisible(_dynamic_lighting_on())
+        super().showEvent(e)
 
     def load(self, s: State):
         while self.box.count():
@@ -403,7 +424,7 @@ class MacrosPage(QWidget):
         right.addWidget(test, 0, Qt.AlignLeft)
         h.addLayout(left)
         h.addLayout(right, 1)
-        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: …, wait <ms>, "
+        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: â€¦, wait <ms>, "
                                "down <key> / up <key>. Assign a macro to a button on the Buttons page.",
                                "muted"), h), 1)
         self.autostart = QCheckBox("Start with Windows (in the tray) so macros always work")
@@ -493,7 +514,7 @@ class MacrosPage(QWidget):
         if not self._validate():
             return
         steps = macros.parse(self.script.toPlainText())
-        self.msg.setText("Click where it should type… playing in 3 s")
+        self.msg.setText("Click where it should typeâ€¦ playing in 3 s")
         threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
 
 
@@ -546,10 +567,11 @@ class Window(QMainWindow):
         main = QVBoxLayout()
         main.setContentsMargins(24, 18, 24, 18)
         head = QHBoxLayout()
-        self.title = QLabel("Looking for your mouse…", objectName="h2")
+        self.title = QLabel("Looking for your mouseâ€¦", objectName="h2")
         self.batt = QLabel("", objectName="muted")
         self.save_btn = QPushButton("Save to mouse", objectName="primary", enabled=False)
         head.addWidget(self.title)
+        head.addSpacing(14)
         head.addWidget(self.batt)
         head.addStretch()
         head.addWidget(self.save_btn)
@@ -563,7 +585,7 @@ class Window(QMainWindow):
         outer.addLayout(main, 1)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
-        self.statusBar().showMessage("Starting…")
+        self.statusBar().showMessage("Startingâ€¦")
         self._set_editable(False)
 
         self.buttons.set_macros(self.macros.data)
