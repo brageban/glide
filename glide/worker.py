@@ -128,7 +128,7 @@ class Worker(QObject):
             info = DeviceInfo(key=key, name=d.name(), kind=d.kind(), connection=conn,
                               model_id=ident.get("model_id", ""), unit_id=ident.get("unit_id", ""),
                               firmware=ident.get("firmware", ""), capabilities=caps, battery=d.battery(),
-                              configurable="DPI" in caps)
+                              configurable="DPI" in caps or "onboard memory" in caps)
         except hidpp.HidppError:
             return
         self.found[key] = (d, info)  # replaces the old entry if the mouse moved to another receiver or cable
@@ -188,10 +188,11 @@ class Worker(QObject):
             return
         try:
             s = State(key=key, name=info.name, battery=info.battery)
-            s.live_dpi = d.get_dpi()
-            values = d.dpi_list()
-            step = min((b - a for a, b in zip(values, values[1:])), default=50)
-            s.dpi_range = (values[0], values[-1], step)
+            if d.has(hidpp.ADJUSTABLE_DPI):  # newer mice (e.g. PRO X 2) lack 0x2201: no live DPI, profile only
+                s.live_dpi = d.get_dpi()
+                values = d.dpi_list()
+                step = min((b - a for a, b in zip(values, values[1:])), default=50)
+                s.dpi_range = (values[0], values[-1], step)
             s.report_rates = d.report_rates() if d.has(hidpp.REPORT_RATE) else []
             s.zones = d.zone_count() if d.has(hidpp.COLOR_LED_EFFECTS) else 0
             if d.has(hidpp.ONBOARD_PROFILES):
@@ -201,12 +202,17 @@ class Worker(QObject):
                     self.status.emit(f"First time with {info.name}: backing up its memory (about 10 s)…")
                     s.backup = str(ob.backup(folder, prefix=key))
                 s.profile = ob.read_profile(ob.active_profile_sector())
+                if not s.live_dpi:  # no 0x2201 range: do not cap the sliders below what the profile already holds
+                    s.dpi_range = (s.dpi_range[0], max(s.dpi_range[1], *(d_ for d_ in s.profile.dpis if d_)), s.dpi_range[2])
                 self.ob = ob
             names = next((v for k, v in BUTTON_NAMES.items() if k.lower() in s.name.lower()), [])
             n = len(s.profile.buttons) if s.profile else 0
             s.button_names = [names[i] if i < len(names) else f"Button {i + 1}" for i in range(n)]
         except hidpp.HidppError as e:
             self.disconnected.emit(f"{info.name} did not answer ({e}). Retrying.")
+            return
+        except Exception as e:  # noqa: BLE001 - unknown profile layout etc.: show it instead of loading forever
+            self.disconnected.emit(f"{info.name} could not be read ({type(e).__name__}: {e}).")
             return
         self.dev, self.state = d, s
         self.connected.emit(s)
@@ -251,7 +257,7 @@ class Worker(QObject):
     @Slot(int)
     def live_dpi(self, dpi: int):
         """Try a DPI without saving (lost at power-off)."""
-        if self.dev:
+        if self.dev and self.state and self.state.live_dpi:
             try:
                 self.dev.set_dpi(dpi)
             except hidpp.HidppError as e:

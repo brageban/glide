@@ -186,7 +186,8 @@ class DpiPage(QWidget):
         for ms in s.report_rates or [1, 2, 4, 8]:
             self.rate.addItem(f"{1000 // ms} Hz", ms)
         self.rate.setCurrentIndex(max(0, self.rate.findData(p.report_rate_ms)))
-        self.live.setText(f"Mouse now at {s.live_dpi} DPI.")
+        self.live.setText(f"Mouse now at {s.live_dpi} DPI." if s.live_dpi
+                          else "No live DPI preview on this mouse: Save to mouse to apply.")
         self._loading = False
 
     def values(self) -> dict:
