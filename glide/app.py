@@ -737,13 +737,30 @@ class Window(QMainWindow):
 
         self.tray = QSystemTrayIcon(app_icon(), self)
         menu = QMenu()
+        self.tray_state = QAction("No Logitech device found", self)
+        self.tray_state.setEnabled(False)
+        menu.addAction(self.tray_state)
+        menu.addSeparator()
         menu.addAction(QAction("Open", self, triggered=self.show_front))
         menu.addAction(QAction("Quit", self, triggered=self.quit))
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda r: r == QSystemTrayIcon.Trigger and self.show_front())
         self.tray.setToolTip(APP)
         self.tray.show()
+        self.worker.devices.connect(self._tray_status)
         self._quitting = False
+
+    def _tray_status(self, infos: list):
+        """Hover text and first menu line of the tray icon: each device with battery, or its state."""
+        if not infos:
+            text = "No Logitech device found"
+            self.tray.setToolTip(f"{APP}: {text}")
+        else:
+            lines = [f"{i.name}: " + (f"battery {i.battery}" if i.online and i.battery else
+                                     "connected" if i.online else "off or out of range") for i in infos]
+            text = " | ".join(lines)
+            self.tray.setToolTip(f"{APP}\n" + "\n".join(f"{l}\n{i.connection}" for l, i in zip(lines, infos)))
+        self.tray_state.setText(text)
 
     def _set_editable(self, on: bool):
         for p in (self.dpi, self.buttons, self.light):
