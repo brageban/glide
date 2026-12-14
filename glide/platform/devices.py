@@ -16,7 +16,7 @@ def _tidy(name: str) -> str:
 
 
 def parse_input_devices(text: str) -> dict[str, list[str]]:
-    """Text of /proc/bus/input/devices -> {'Keyboards': [...], 'Mice': [...]}."""
+    """Text of /proc/bus/input/devices -> {'Keyboard': [...], 'Mouse': [...]}."""
     entries = []
     for block in text.strip().split("\n\n"):
         name, handlers = "", []
@@ -30,21 +30,21 @@ def parse_input_devices(text: str) -> dict[str, list[str]]:
     keyboards = [n for n, h in entries if "leds" in h and not any(x.startswith("mouse") for x in h)]
     mice = [n for n, h in entries if any(x.startswith("mouse") for x in h)
             and not (n.endswith(" Mouse") and n[:-6] in keyboards)]  # a keyboard's own pointer interface
-    out = {"Keyboards": keyboards, "Mice": mice}
+    out = {"Keyboard": keyboards, "Mouse": mice}
     return {k: sorted({_tidy(n) for n in v}) for k, v in out.items() if v}
 
 
 def _pactl(*args: str) -> str:
     try:
-        return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=3).stdout
+        return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=1.5).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def audio_devices() -> dict[str, list[tuple[str, str]]]:
-    """PipeWire/PulseAudio inputs and outputs via pactl: {'Microphones': [(name, detail)], ...}."""
+    """PipeWire/PulseAudio inputs and outputs via pactl: {'Microphone': [(name, detail)], ...}."""
     out: dict[str, list[tuple[str, str]]] = {}
-    for kind, cat in (("source", "Microphones and inputs"), ("sink", "Speakers and headsets")):
+    for kind, cat in (("source", "Microphone"), ("sink", "Sound output")):
         default = _pactl(f"get-default-{kind}").strip()
         try:
             devs = json.loads(_pactl("-f", "json", "list", f"{kind}s") or "[]")

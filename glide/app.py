@@ -600,62 +600,32 @@ class MacrosPage(QWidget):
         threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
 
 
-class SystemPage(QWidget):
-    """Everything the computer sees (keyboards, mice, microphones, speakers). Read-only."""
+TYPES = ("Mouse", "Keyboard", "Microphone", "Sound output")
 
-    def __init__(self):
-        super().__init__()
-        v = QVBoxLayout(self)
-        v.setSpacing(14)
-        v.addWidget(label("System", "h1"))
-        v.addWidget(label("Everything the computer sees. Read-only: Logitech settings are on the other pages.", "muted"))
-        self.body = QVBoxLayout()
-        self.body.setSpacing(14)
-        v.addLayout(self.body)
-        v.addStretch()
-        self._timer = QTimer(self, interval=5000)
-        self._timer.timeout.connect(self.refresh)
 
-    def showEvent(self, e):
-        self.refresh()
-        self._timer.start()
-        super().showEvent(e)
-
-    def hideEvent(self, e):
-        self._timer.stop()
-        super().hideEvent(e)
-
-    def refresh(self):
-        found = sysdevices.list_devices()
-        while self.body.count():
-            w = self.body.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        if not found:
-            self.body.addWidget(label("The device list is not available on this system yet.", "muted"))
-            return
-        for cat, items in found.items():
-            g = QGridLayout()
-            g.setColumnStretch(0, 1)
-            for r, (name, detail) in enumerate(items):
-                g.addWidget(QLabel(name), r, 0)
-                g.addWidget(label(detail, "muted"), r, 1)
-            self.body.addWidget(card(label(cat, "h2"), g))
+def device_type(kind: str) -> str:
+    """Group name for a Logitech device kind as reported by HID++."""
+    k = kind.lower()
+    for key, group in (("mouse", "Mouse"), ("trackball", "Mouse"), ("keyboard", "Keyboard"), ("headset", "Sound output"),
+                       ("speaker", "Sound output"), ("mic", "Microphone")):
+        if key in k:
+            return group
+    return "Other"
 
 
 class DevicesPage(QWidget):
-    """Every Logitech device Glide can see, found automatically; click one to configure it."""
+    """Every device the computer sees, by type. Logitech ones can be configured (click); the others are recognised."""
     chosen = Signal(str)
 
     def __init__(self):
         super().__init__()
         v = QVBoxLayout(self)
-        v.setSpacing(14)
+        v.setSpacing(10)
         v.addWidget(label("Devices", "h1"))
-        v.addWidget(label("Found automatically: plug in a receiver or switch on a mouse and it appears within 5 s. "
-                          "Click a device to configure it.", "muted"))
+        v.addWidget(label("Found automatically within 5 s of plugging in or switching on. Logitech devices can be "
+                          "configured: click Configure. Other devices are recognised only.", "muted"))
         self.list = QVBoxLayout()
-        self.list.setSpacing(10)
+        self.list.setSpacing(8)
         v.addLayout(self.list)
         v.addStretch()
         self.selected: str | None = None
@@ -665,46 +635,68 @@ class DevicesPage(QWidget):
         self.selected = key
         self.show_devices(self._last)
 
+    def _plain_row(self, name: str, detail: str) -> QFrame:
+        f = QFrame(objectName="card")
+        g = QHBoxLayout(f)
+        g.setContentsMargins(18, 10, 18, 10)
+        g.addWidget(QLabel(f"<span style='color:#3ccf6e'>●</span>&nbsp; <b>{name}</b>"))
+        g.addStretch()
+        g.addWidget(label(detail or "recognised", "muted"))
+        return f
+
+    def _logitech_card(self, i) -> QFrame:
+        f = QFrame(objectName="card")
+        sel = i.key == self.selected
+        f.setStyleSheet("QFrame#card { border: 2px solid %s; }" % ("#2b5cff" if sel else "transparent"))
+        g = QGridLayout(f)
+        g.setContentsMargins(18, 14, 18, 14)
+        dot = "#3ccf6e" if i.online else "#6d7078"
+        head = QLabel(f"<span style='color:{dot}'>●</span>&nbsp; <b>{i.name}</b>"
+                      f"&nbsp;&nbsp;<span style='color:#9a9ca3'>Logitech {i.kind}"
+                      f"{'' if i.online else ', asleep or off'}</span>")
+        g.addWidget(head, 0, 0, 1, 2)
+        rows = [("Connection", i.connection), ("Battery", i.battery or "unknown"),
+                ("Model ID", i.model_id or "unknown"), ("Unit ID", i.unit_id or "unknown"),
+                ("Firmware", i.firmware or "unknown"),
+                ("Glide can set", ", ".join(i.capabilities) or "nothing")]
+        for r, (k, val) in enumerate(rows, 1):
+            g.addWidget(label(k, "muted"), r, 0)
+            vl = QLabel(val)
+            vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            g.addWidget(vl, r, 1)
+        g.setColumnStretch(1, 1)
+        if i.configurable:
+            b = QPushButton("Configuring" if sel else "Configure", objectName="" if sel else "primary")
+            b.setEnabled(not sel)
+            b.clicked.connect(lambda _c=False, k=i.key: self.chosen.emit(k))
+            g.addWidget(b, 0, 2, Qt.AlignRight)
+        return f
+
     def show_devices(self, infos: list):
         self._last = infos
         while self.list.count():
             w = self.list.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        if not infos:
-            self.list.addWidget(card(label("No Logitech device found yet. Check that the receiver is plugged in "
-                                           "and the mouse is switched on.", "muted")))
-            return
+        groups: dict[str, list] = {t: [] for t in TYPES}
         for i in infos:
-            f = QFrame(objectName="card")
-            sel = i.key == self.selected
-            f.setStyleSheet("QFrame#card { border: 2px solid %s; }" % ("#2b5cff" if sel else "transparent"))
-            g = QGridLayout(f)
-            g.setContentsMargins(18, 14, 18, 14)
-            dot = "#3ccf6e" if i.online else "#6d7078"
-            head = QLabel(f"<span style='color:{dot}'>●</span>&nbsp; <b>{i.name}</b>"
-                          f"&nbsp;&nbsp;<span style='color:#9a9ca3'>{i.kind}"
-                          f"{'' if i.online else ', asleep or off'}</span>")
-            g.addWidget(head, 0, 0, 1, 2)
-            rows = [("Connection", i.connection), ("Battery", i.battery or "unknown"),
-                    ("Model ID", i.model_id or "unknown"), ("Unit ID", i.unit_id or "unknown"),
-                    ("Firmware", i.firmware or "unknown"),
-                    ("Glide can set", ", ".join(i.capabilities) or "nothing")]
-            for r, (k, val) in enumerate(rows, 1):
-                g.addWidget(label(k, "muted"), r, 0)
-                vl = QLabel(val)
-                vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                g.addWidget(vl, r, 1)
-            g.setColumnStretch(1, 1)
-            if i.configurable:
-                b = QPushButton("Configuring" if sel else "Configure", objectName="" if sel else "primary")
-                b.setEnabled(not sel)
-                b.clicked.connect(lambda _c=False, k=i.key: self.chosen.emit(k))
-                g.addWidget(b, 0, 2, Qt.AlignRight)
-            self.list.addWidget(f)
+            groups.setdefault(device_type(i.kind), []).append(self._logitech_card(i))
+        names = [i.name.lower() for i in infos]
+        for group, items in sysdevices.list_devices().items():
+            for name, detail in items:
+                if group in ("Mouse", "Keyboard") and any(n in name.lower() for n in names):
+                    continue  # the Logitech card already covers it
+                groups.setdefault(group, []).append(self._plain_row(name, detail))
+        for group, cards in groups.items():
+            if not cards and group not in TYPES:
+                continue
+            self.list.addWidget(label(group, "h2"))
+            if not cards:
+                self.list.addWidget(label("None found", "muted"))
+            for c in cards:
+                self.list.addWidget(c)
 
 
-# --- window -------------------------------------------------------------------------
 class Window(QMainWindow):
     request_save = Signal(object)  # queued to the worker thread
     request_dpi = Signal(int)
@@ -723,7 +715,7 @@ class Window(QMainWindow):
         outer.setSpacing(0)
 
         self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
-        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros", "System"):
+        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros"):
             self.nav.addItem(t)
         outer.addWidget(self.nav)
 
@@ -743,8 +735,7 @@ class Window(QMainWindow):
         self.devices = DevicesPage()
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
         self.stack = QStackedWidget()
-        self.system = SystemPage()
-        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros, self.system):
+        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros):
             self.stack.addWidget(p)
         main.addWidget(self.stack, 1)
         outer.addLayout(main, 1)
