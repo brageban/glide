@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
 from . import macros
-from .platform import system
+from .platform import devices as sysdevices, system
 from .logitech.onboard import Button, parse_key_combo, key_label
 from .worker import State, start_worker
 
@@ -600,6 +600,49 @@ class MacrosPage(QWidget):
         threading.Thread(target=lambda: (time.sleep(3), macros.play(steps)), daemon=True).start()
 
 
+class SystemPage(QWidget):
+    """Everything the computer sees (keyboards, mice, microphones, speakers). Read-only."""
+
+    def __init__(self):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("System", "h1"))
+        v.addWidget(label("Everything the computer sees. Read-only: Logitech settings are on the other pages.", "muted"))
+        self.body = QVBoxLayout()
+        self.body.setSpacing(14)
+        v.addLayout(self.body)
+        v.addStretch()
+        self._timer = QTimer(self, interval=5000)
+        self._timer.timeout.connect(self.refresh)
+
+    def showEvent(self, e):
+        self.refresh()
+        self._timer.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self._timer.stop()
+        super().hideEvent(e)
+
+    def refresh(self):
+        found = sysdevices.list_devices()
+        while self.body.count():
+            w = self.body.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        if not found:
+            self.body.addWidget(label("The device list is not available on this system yet.", "muted"))
+            return
+        for cat, items in found.items():
+            g = QGridLayout()
+            g.setColumnStretch(0, 1)
+            for r, (name, detail) in enumerate(items):
+                g.addWidget(QLabel(name), r, 0)
+                g.addWidget(label(detail, "muted"), r, 1)
+            self.body.addWidget(card(label(cat, "h2"), g))
+
+
 class DevicesPage(QWidget):
     """Every Logitech device Glide can see, found automatically; click one to configure it."""
     chosen = Signal(str)
@@ -680,7 +723,7 @@ class Window(QMainWindow):
         outer.setSpacing(0)
 
         self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
-        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros"):
+        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros", "System"):
             self.nav.addItem(t)
         outer.addWidget(self.nav)
 
@@ -700,7 +743,8 @@ class Window(QMainWindow):
         self.devices = DevicesPage()
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
         self.stack = QStackedWidget()
-        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros):
+        self.system = SystemPage()
+        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros, self.system):
             self.stack.addWidget(p)
         main.addWidget(self.stack, 1)
         outer.addLayout(main, 1)
