@@ -15,6 +15,7 @@ from .macros import CONFIG_DIR
 BUTTON_NAMES = {  # by device name; other mice fall back to "Button n"
     "G Pro Wireless": ["Left click", "Right click", "Middle (wheel)", "Left side, back", "Left side, front",
                        "DPI (bottom)", "Right side, back", "Right side, front"],
+    "PRO X 2": ["Left click", "Right click", "Middle (wheel)", "Side, back", "Side, front"],  # order from the dump 2026-12-14
 }
 SCAN_MS = 5000
 MISSES_BEFORE_OFFLINE = 3  # one missed ping is usually a sleeping mouse

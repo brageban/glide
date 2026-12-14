@@ -6,8 +6,8 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QMetaObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
@@ -195,6 +195,66 @@ class DpiPage(QWidget):
                 "dpi_shift_index": self.shift.currentIndex(), "report_rate_ms": self.rate.currentData() or 1}
 
 
+class MouseDiagram(QWidget):
+    """Top view of a 5-button mouse: left, right, wheel, side back, side front (the order of the stored buttons).
+    Press a physical button over it: the number of the stored button that sends that mouse button lights up."""
+    pressed = Signal(int)  # lit button index, -1 when cleared
+    QT_MASK = {Qt.LeftButton: 1, Qt.RightButton: 2, Qt.MiddleButton: 4, Qt.BackButton: 8, Qt.ForwardButton: 16}
+    BODY = QRectF(44, 14, 112, 236)
+    REGIONS = [QRectF(44, 14, 56, 100), QRectF(100, 14, 56, 100), QRectF(92, 36, 16, 40),
+               QRectF(28, 128, 16, 40), QRectF(28, 174, 16, 40)]  # by button index
+    SIDE = (3, 4)
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(190, 264)
+        self.masks: list[int] = []
+        self.lit = -1
+        self._timer = QTimer(self, singleShot=True, interval=900)
+        self._timer.timeout.connect(lambda: self._light(-1))
+
+    def set_buttons(self, buttons: list[Button]):
+        """Mouse-button mask each stored button sends today (0: it does something else)."""
+        self.masks = [int.from_bytes(b.raw[2:4], "big") if b.kind() == "mouse" else 0 for b in buttons]
+        self.setVisible(len(buttons) == 5)
+
+    def _light(self, i: int):
+        self.lit = i
+        self.pressed.emit(i)
+        self.update()
+
+    def mousePressEvent(self, e):
+        mask = self.QT_MASK.get(e.button(), 0)
+        i = self.masks.index(mask) if mask and mask in self.masks else -1
+        self._light(i)
+        self._timer.start()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        body = QPainterPath()
+        body.addRoundedRect(self.BODY, 50, 50)
+        p.setPen(QColor("#3a3d44"))
+        p.setBrush(QColor("#2c2e34"))
+        p.drawPath(body)
+        for i, r in enumerate(self.REGIONS):
+            shape = QPainterPath()
+            if i in self.SIDE:
+                shape.addRoundedRect(r, 4, 4)
+            elif i == 2:
+                shape.addRoundedRect(r, 8, 8)
+            else:
+                shape.addRect(r)
+                shape = shape.intersected(body)
+            p.setPen(QColor("#3a3d44"))
+            p.setBrush(QColor("#2b5cff") if i == self.lit else QColor("#3a3d44") if i in self.SIDE + (2,) else QColor("#34373e"))
+            p.drawPath(shape)
+            p.setPen(QColor("white"))
+            p.drawText(r, Qt.AlignCenter, str(i + 1))
+        p.setPen(QColor("#9a9ca3"))
+        p.drawText(QRectF(0, 244, 190, 20), Qt.AlignCenter, "Press a mouse button here")
+
+
 class ButtonsPage(QWidget):
     changed = Signal()
 
@@ -207,10 +267,15 @@ class ButtonsPage(QWidget):
         self.grid.setHorizontalSpacing(14)
         self.grid.setColumnStretch(2, 1)
         self.rows: list[tuple] = []
+        self.diagram = MouseDiagram()
+        self.diagram.pressed.connect(self._flash)
+        body = QHBoxLayout()
+        body.addLayout(self.grid, 1)
+        body.addWidget(self.diagram, 0, Qt.AlignTop)
         v.addWidget(card(label("Stored in the mouse", "h2"),
                          label("Key combos and media keys work on any PC. Macros (several steps, text, delays) "
                                "need this app running in the tray.", "muted"),
-                         self.grid))
+                         body))
         v.addStretch()
         self._macros: dict = {}
 
@@ -229,7 +294,7 @@ class ButtonsPage(QWidget):
             func.addItems([a[0] for a in FUNCTION_ACTIONS])
             key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S")
             mc = QComboBox()
-            self.grid.addWidget(QLabel(name), i, 0)
+            self.grid.addWidget(QLabel(f"{i + 1}. {name}"), i, 0)
             self.grid.addWidget(cat, i, 1)
             for w in (mouse, func, key, mc):
                 self.grid.addWidget(w, i, 2)
@@ -239,12 +304,18 @@ class ButtonsPage(QWidget):
             for c in (mouse, func, mc):
                 c.currentIndexChanged.connect(self.changed)
             key.textEdited.connect(self.changed)
+        self.diagram.set_buttons(list(s.profile.buttons))
         self.set_macros(self._macros)
         for row in self.rows:
             btn, mc = row[5], row[4]
             if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values():
                 trig = next(k for k, u in macros.TRIGGER_USAGE.items() if u == btn.raw[3])
                 mc.setCurrentIndex(max(0, mc.findData(trig)))
+
+    def _flash(self, lit: int):
+        for i in range(len(self.rows)):
+            w = self.grid.itemAtPosition(i, 0).widget()
+            w.setStyleSheet("color: #6f93ff; font-weight: 600;" if i == lit else "")
 
     def set_macros(self, m: dict):
         self._macros = m
