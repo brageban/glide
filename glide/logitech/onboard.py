@@ -187,10 +187,19 @@ class Profile:
     colour: tuple[int, int, int] = (0, 0, 0)
     buttons: list[Button] = field(default_factory=list)
     name: str = ""
+    fmt: int = 3
+
+    # Profile format 7 (PRO X 2, read from a dump 2026-12-14): DPI stage i = X u16 LE at 4 + 5i, Y u16 LE at 6 + 5i, one
+    # more byte; buttons from byte 48. Polling rate, default/shift stage and lighting are not decoded: left untouched.
+    F7_DPI, F7_BUTTONS = 4, 48
 
     @classmethod
-    def parse(cls, sector: int, raw: bytes, button_count: int) -> "Profile":
+    def parse(cls, sector: int, raw: bytes, button_count: int, fmt: int = 3) -> "Profile":
         b = bytearray(raw)
+        if fmt == 7:
+            return cls(sector=sector, raw=b, dpis=[struct.unpack_from("<H", b, cls.F7_DPI + 5 * i)[0] for i in range(5)],
+                       buttons=[Button(bytes(b[cls.F7_BUTTONS + 4 * i:cls.F7_BUTTONS + 4 + 4 * i])) for i in range(button_count)],
+                       fmt=fmt)
         dpis = [struct.unpack_from("<H", b, 3 + 2 * i)[0] for i in range(5)]
         name = b[160:208].decode("utf-16le", "replace").split("\x00")[0].replace("￿", "")
         return cls(
@@ -201,6 +210,12 @@ class Profile:
 
     def to_bytes(self, sector_size: int) -> bytes:
         b = bytearray(self.raw)
+        if self.fmt == 7:  # only the decoded fields; everything else stays as read
+            for i in range(5):
+                struct.pack_into("<HH", b, self.F7_DPI + 5 * i, self.dpis[i], self.dpis[i])
+            for i, btn in enumerate(self.buttons):
+                b[self.F7_BUTTONS + 4 * i:self.F7_BUTTONS + 4 + 4 * i] = btn.raw
+            return with_crc(bytes(b), sector_size)
         b[0] = self.report_rate_ms
         b[1] = self.dpi_default_index
         b[2] = self.dpi_shift_index
@@ -217,10 +232,12 @@ class Profile:
         return bytes(self.raw[208 + 11 * zone:219 + 11 * zone])
 
     def set_led_static(self, zone: int, rgb: tuple[int, int, int]) -> None:
-        self.raw[208 + 11 * zone:219 + 11 * zone] = bytes([0x01, *rgb]).ljust(11, b"\0")
+        if self.fmt != 7:
+            self.raw[208 + 11 * zone:219 + 11 * zone] = bytes([0x01, *rgb]).ljust(11, b"\0")
 
     def set_led_off(self, zone: int) -> None:
-        self.raw[208 + 11 * zone:219 + 11 * zone] = bytes(11)
+        if self.fmt != 7:
+            self.raw[208 + 11 * zone:219 + 11 * zone] = bytes(11)
 
     def led_rgb(self, zone: int) -> tuple[int, int, int] | None:
         e = self.led(zone)
@@ -237,13 +254,18 @@ class Onboard:
 
     def active_profile_sector(self) -> int:
         r = self.dev.call(ONBOARD_PROFILES, 4)
-        return int.from_bytes(r[0:2], "big")
+        s = int.from_bytes(r[0:2], "big")
+        if s == DIRECTORY_SECTOR or s not in [e.sector for e in self.entries]:  # PRO X 2 answers 0: not a profile
+            s = next((e.sector for e in self.entries if e.enabled), s)
+        return s
 
     def read_profile(self, sector: int) -> Profile:
+        if sector == DIRECTORY_SECTOR:
+            raise HidppError("sector 0 is the profile directory, not a profile")
         raw = read_sector(self.dev, sector, self.desc.sector_size)
         if not crc_ok(raw):
             raise HidppError(f"profile sector {sector:#06x} has a bad CRC")
-        return Profile.parse(sector, raw, self.desc.button_count)
+        return Profile.parse(sector, raw, self.desc.button_count, self.desc.profile_format)
 
     def backup(self, folder: Path, prefix: str = "") -> Path:
         """Dump the directory and all profile sectors (user and ROM) before any write."""
@@ -262,6 +284,8 @@ class Onboard:
     def write_profile(self, profile: Profile) -> None:
         """Write a profile to user memory. ROM profiles are copied to the matching user sector first."""
         sector = profile.sector & 0xFF  # user sector with the same number
+        if sector == DIRECTORY_SECTOR:
+            raise HidppError("refusing to write sector 0 (the profile directory)")
         data = profile.to_bytes(self.desc.sector_size)
         write_sector(self.dev, sector, data)
         if self.from_rom or any(e.sector != (e.sector & 0xFF) for e in self.entries):

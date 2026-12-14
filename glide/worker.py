@@ -238,8 +238,9 @@ class Worker(QObject):
                     p.set_led_static(z, rgb)
             self.ob.write_profile(p)
             # live: the mouse only reloads the stored profile at power-on, so push the values now as well
-            self.dev.set_dpi(p.dpis[p.dpi_default_index])
-            self.state.live_dpi = p.dpis[p.dpi_default_index]
+            if self.state.live_dpi:  # no 0x2201 on e.g. the PRO X 2: the saved profile is all there is
+                self.dev.set_dpi(p.dpis[p.dpi_default_index])
+                self.state.live_dpi = p.dpis[p.dpi_default_index]
             try:
                 self.dev.set_report_rate(p.report_rate_ms)
             except hidpp.HidppError:
