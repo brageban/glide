@@ -857,6 +857,7 @@ def _wake_first_instance() -> None:
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
+    app.setDesktopFileName("glide")  # matches glide.desktop: the dock shows its icon, not a generic one
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(STYLE)
 
