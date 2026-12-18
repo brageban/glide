@@ -10,7 +10,7 @@ from dataclasses import astuple
 from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QTextCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFrame,
                                QGridLayout,
@@ -18,10 +18,13 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox,
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
-from . import aim, macros
+from . import aim, macros, recorder
 from .macro_editor import FunctionBar, MacroEdit
 from .platform import devices as sysdevices, system
 from .platform.rawcount import AVAILABLE as RAW_OK, HOTKEYS, RawCounter
+
+if RAW_OK:
+    from .platform.win_record import RawRecorder
 from .logitech.onboard import NEW_LAYOUT, Button, parse_key_combo, key_label
 from .worker import State, start_worker
 
@@ -41,6 +44,8 @@ QLabel#muted { color: #9a9ca3; }
 QPushButton { background: #2c2e34; border: 1px solid #3a3d44; border-radius: 6px; padding: 6px 14px; }
 QPushButton:hover { background: #34373e; }
 QPushButton#primary { background: #2b5cff; border: none; color: white; font-weight: 600; }
+QPushButton#record { color: #ff8a8a; }
+QPushButton#record[on="true"] { background: #5a1f24; border-color: #a33a42; color: white; }
 QPushButton#chip { background: #1e2a4a; border: 1px solid #2b3d6e; color: #9db8ff; padding: 3px 10px;
     border-radius: 11px; font-family: Consolas; }
 QPushButton#chip:hover { background: #2b3d6e; color: white; }
@@ -757,12 +762,29 @@ class MacrosPage(QWidget):
         self.funcs = FunctionBar()
         self.funcs.chosen.connect(self.script.insert_function)
         self.msg = label("", "muted")
+        self.msg.setWordWrap(True)
         test = QPushButton("Test (plays in 3 s)")
+        self.record = QPushButton("● Record", objectName="record")
+        self.timing = QCheckBox("Timing", checked=True, toolTip="Keep the pauses between steps as wait()")
+        self.moves = QCheckBox("Mouse movement", toolTip="Record movement as move(); scripts get long")
+        buttons = QHBoxLayout()
+        for w in (self.record, test, self.timing, self.moves):
+            buttons.addWidget(w)
+        buttons.addStretch()
         right.addWidget(self.name)
         right.addWidget(self.funcs)
         right.addWidget(self.script, 1)
         right.addWidget(self.msg)
-        right.addWidget(test, 0, Qt.AlignLeft)
+        right.addLayout(buttons)
+        self.recorder = RawRecorder() if RAW_OK else None
+        self.stop_key = ""
+        self._rec_tick = QTimer(self, interval=250, timeout=self._rec_status)
+        if self.recorder:
+            self.recorder.hotkey.connect(lambda: self._stop_recording(by_hotkey=True))
+            self.record.clicked.connect(self._record_clicked)
+        else:
+            self.record.setEnabled(False)
+            self.record.setToolTip("Recording works on Windows only for now")
         h.addLayout(left)
         h.addLayout(right, 1)
         v.addWidget(card(label("One function per line. Type to get suggestions, or click a function. "
@@ -857,6 +879,60 @@ class MacrosPage(QWidget):
             macros.save(self.data)
             self._fill()
             self.macros_changed.emit(self.data)
+
+    # --- recording -----------------------------------------------------------------
+    def _record_clicked(self):
+        if self.recorder.counting:
+            self._stop_recording(by_hotkey=False)
+            return
+        key = next((k for k in HOTKEYS if self.recorder.arm(k)), None)
+        if key is None or not self.recorder.start():
+            self.recorder.disarm()
+            self.msg.setText("Cannot record: F7 to F10 are all taken by other programs.")
+            self.msg.setStyleSheet("color: #ff6b6b;")
+            return
+        self.stop_key = key
+        self.record.setText("■ Stop")
+        self.record.setProperty("on", True)
+        self.record.style().polish(self.record)
+        self._rec_tick.start()
+        self._rec_status()
+
+    def _rec_status(self):
+        n = len([e for e in self.recorder.events if e[1] != "move"])
+        self.msg.setText(f"Recording in other windows… {n} event{'s' * (n != 1)}. "
+                         f"Press {self.stop_key} or click Stop to finish.")
+        self.msg.setStyleSheet("color: #ff8a8a;")
+
+    def _stop_recording(self, by_hotkey: bool):
+        if not self.recorder.counting:
+            return
+        self.recorder.disarm()
+        self._rec_tick.stop()
+        self.record.setText("● Record")
+        self.record.setProperty("on", False)
+        self.record.style().polish(self.record)
+        text = recorder.to_script(self.recorder.events, timing=self.timing.isChecked(),
+                                  moves=self.moves.isChecked(), trim_moves=not by_hotkey)
+        if not text:
+            self.msg.setText("Nothing recorded: do it in another window while recording.")
+            self.msg.setStyleSheet("")
+            return
+        if self._current() is None:
+            self._add()
+        old = self.script.toPlainText().rstrip()
+        self.script.setPlainText(f"{old}\n{text}" if old else text)
+        self.script.moveCursor(QTextCursor.End)
+        if self._validate() and self.recorder.skipped:
+            n = self.recorder.skipped
+            self.msg.setText(self.msg.text() + f" ({n} key{'s were' if n != 1 else ' was'} left out: no name for it)")
+        if not self.isActiveWindow():  # stopped with the hotkey from another app: come back
+            self.window().raise_()
+            self.window().activateWindow()
+
+    def shutdown(self):
+        if self.recorder:
+            self.recorder.disarm()
 
     def _test(self):
         if not self._validate():
@@ -1152,6 +1228,7 @@ class Window(QMainWindow):
         self._quitting = True
         self.engine.stop()
         self.aim.shutdown()
+        self.macros.shutdown()
         self.tray.hide()
         QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
         self.thread.quit()

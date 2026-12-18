@@ -10,14 +10,7 @@ from PySide6.QtWidgets import QCompleter, QHBoxLayout, QPlainTextEdit, QPushButt
 
 from . import macros
 
-NICE = {"CTRL": "Ctrl", "SHIFT": "Shift", "ALT": "Alt", "WIN": "Win", "ENTER": "Enter", "ESC": "Esc", "TAB": "Tab",
-        "SPACE": "Space", "BACKSPACE": "Backspace", "DELETE": "Delete", "INSERT": "Insert", "HOME": "Home",
-        "END": "End", "PAGEUP": "PageUp", "PAGEDOWN": "PageDown", "LEFT": "Left", "UP": "Up", "RIGHT": "Right",
-        "DOWN": "Down", "PRINTSCREEN": "PrintScreen", "CAPSLOCK": "CapsLock", "VOLUMEUP": "VolumeUp",
-        "VOLUMEDOWN": "VolumeDown", "MUTE": "Mute", "PLAYPAUSE": "PlayPause", "NEXTTRACK": "NextTrack",
-        "PREVTRACK": "PrevTrack", "MINUS": "Minus", "PLUS": "Plus", "COMMA": "Comma", "PERIOD": "Period",
-        "MOUSELEFT": "MouseLeft", "MOUSERIGHT": "MouseRight", "MOUSEMIDDLE": "MouseMiddle", "MOUSEBACK": "MouseBack",
-        "MOUSEFORWARD": "MouseForward"}
+NICE = macros.KEY_DISPLAY
 # modifiers and common keys first, then letters, digits, F-keys
 KEYS = list(NICE.values()) + [chr(c) for c in range(ord("A"), ord("Z") + 1)] + [str(d) for d in range(10)] + \
        [f"F{n}" for n in range(1, 25)]

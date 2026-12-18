@@ -55,6 +55,21 @@ ALIASES = {"CONTROL": "CTRL", "WINDOWS": "WIN", "SUPER": "WIN", "META": "WIN", "
 CLICK_BUTTONS = {"left": "MOUSELEFT", "right": "MOUSERIGHT", "middle": "MOUSEMIDDLE", "back": "MOUSEBACK",
                  "forward": "MOUSEFORWARD"}
 
+# how scripts spell keys (the editor suggests these; the recorder writes them)
+KEY_DISPLAY = {"CTRL": "Ctrl", "SHIFT": "Shift", "ALT": "Alt", "WIN": "Win", "ENTER": "Enter", "ESC": "Esc", "TAB": "Tab",
+               "SPACE": "Space", "BACKSPACE": "Backspace", "DELETE": "Delete", "INSERT": "Insert", "HOME": "Home",
+               "END": "End", "PAGEUP": "PageUp", "PAGEDOWN": "PageDown", "LEFT": "Left", "UP": "Up", "RIGHT": "Right",
+               "DOWN": "Down", "PRINTSCREEN": "PrintScreen", "CAPSLOCK": "CapsLock", "VOLUMEUP": "VolumeUp",
+               "VOLUMEDOWN": "VolumeDown", "MUTE": "Mute", "PLAYPAUSE": "PlayPause", "NEXTTRACK": "NextTrack",
+               "PREVTRACK": "PrevTrack", "MINUS": "Minus", "PLUS": "Plus", "COMMA": "Comma", "PERIOD": "Period",
+               "MOUSELEFT": "MouseLeft", "MOUSERIGHT": "MouseRight", "MOUSEMIDDLE": "MouseMiddle", "MOUSEBACK": "MouseBack",
+               "MOUSEFORWARD": "MouseForward"}
+
+
+def display(key: str) -> str:
+    """'CTRL' -> 'Ctrl', 'A' -> 'A'."""
+    return KEY_DISPLAY.get(key, key)
+
 
 def key_name(name: str) -> str:
     n = name.strip().upper().replace(" ", "")
