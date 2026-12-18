@@ -1,4 +1,4 @@
-"""Macro script editor: colours, autocomplete (functions, key names inside press/down/up, buttons inside click),
+"""Macro script editor: colours, autocomplete (functions, key and mouse button names inside press/down/up),
 auto-indent, and buttons that insert each function."""
 from __future__ import annotations
 
@@ -15,11 +15,9 @@ NICE = macros.KEY_DISPLAY
 KEYS = list(NICE.values()) + [chr(c) for c in range(ord("A"), ord("Z") + 1)] + [str(d) for d in range(10)] + \
        [f"F{n}" for n in range(1, 25)]
 FUNCS = list(macros.FUNCTIONS)
-BUTTONS = list(macros.CLICK_BUTTONS)
-MOUSE_FUNCS = ("click", "scroll", "move")  # second row of buttons
+MOUSE_FUNCS = ("scroll", "move")  # second row of buttons
 
 KEY_ARG = re.compile(r"\b(press|down|up)\(\s*(?:\"[^\"]*\"\s*,\s*)*\"([^\"]*)$")  # cursor inside a key string
-BUTTON_ARG = re.compile(r"\bclick\(\s*\"([^\"]*)$")  # cursor inside click("...")
 WORD = re.compile(r"[A-Za-z_]+$")
 
 COLOURS = {"func": "#7aa2ff", "string": "#8bd5a0", "number": "#f0b357", "comment": "#6d7078", "error": "#ff6b6b"}
@@ -90,9 +88,6 @@ class MacroEdit(QPlainTextEdit):
         m = KEY_ARG.search(before)
         if m:
             return "key", m.group(2).split("+")[-1].lstrip()
-        m = BUTTON_ARG.search(before)
-        if m:
-            return "button", m.group(1).lstrip()
         if before.count('"') % 2 or macros._strip_comment(before) != before.rstrip():
             return "", ""  # inside other text, or in a comment
         w = WORD.search(before)
@@ -106,7 +101,7 @@ class MacroEdit(QPlainTextEdit):
         if not mode or (mode == "func" and not prefix and not force):
             popup.hide()
             return
-        items = {"key": KEYS, "button": BUTTONS}.get(mode) or [f"{n}  —  {macros.FUNCTIONS[n][2]}" for n in FUNCS]
+        items = KEYS if mode == "key" else [f"{n}  —  {macros.FUNCTIONS[n][2]}" for n in FUNCS]
         if mode != self._mode:
             self.model.setStringList(items)
             self._mode = mode
@@ -124,7 +119,7 @@ class MacroEdit(QPlainTextEdit):
     def _accept(self, chosen: str):
         c = self.textCursor()
         c.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, len(self._prefix))
-        if self._mode in ("key", "button"):
+        if self._mode == "key":
             c.insertText(chosen)
         else:
             name = chosen.split()[0]
@@ -145,8 +140,8 @@ class MacroEdit(QPlainTextEdit):
             c.setPosition(start + num.end(), QTextCursor.KeepAnchor)
         self.setTextCursor(c)
         self.completer.popup().hide()
-        if '""' in snippet and snippet.split("(")[0] in ("press", "down", "up", "click"):
-            self._refresh(force=True)  # straight on to the key / button list
+        if '""' in snippet and snippet.split("(")[0] in ("press", "down", "up"):
+            self._refresh(force=True)  # straight on to the key list
 
     def insert_function(self, name: str):
         """From the buttons: put the call on its own line at the cursor, keeping the indent."""

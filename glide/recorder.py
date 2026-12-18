@@ -4,9 +4,8 @@ Events (from platform.win_record), times in seconds:
     (t, "key", NAME, down) / (t, "button", MOUSEX, down) / (t, "wheel", notches) / (t, "move", dx, dy)
 
 Tidying, in order:
-    a quick down+up                 -> press("A") / click("right")
+    a quick down+up                 -> press("A") / press("MouseRight")
     held modifiers around one press -> press("Ctrl+Shift+T")
-    quick clicks of one button      -> click("left", 2)
     wheel ticks in a row            -> scroll(5)
     movement                        -> move(dx, dy) per MOVE_CHUNK s (or one move between other steps, no timing)
     the gaps between steps          -> wait(ms), rounded to 10 ms (if timing)
@@ -16,7 +15,6 @@ from __future__ import annotations
 from . import macros
 
 TAP = 0.3           # s: a down+up quicker than this is one press; longer stays down / wait / up
-MULTI_CLICK = 0.4   # s: clicks closer than this join into click(button, n)
 WHEEL_GAP = 0.3     # s: wheel ticks closer than this join into one scroll()
 MOVE_CHUNK = 0.03   # s: movement is replayed in steps this long
 MIN_WAIT = 10       # ms: shorter gaps are dropped
@@ -67,7 +65,7 @@ def _taps(steps: list[list]) -> list[list]:
     for s in steps:
         last = out[-1] if out else None
         if s[2] == "up" and last and last[2] == "down" and last[3] == s[3] and s[0] - last[0] < TAP:
-            out[-1] = [last[0], s[1], "tap", [s[3]], 1]
+            out[-1] = [last[0], s[1], "tap", [s[3]]]
         else:
             out.append(s)
     return out
@@ -90,7 +88,7 @@ def _combos(steps: list[list]) -> list[list]:
                 ups.append(steps[k][3])
                 k += 1
             if sorted(ups) == sorted(mods):
-                out.append([steps[i][0], steps[k - 1][1], "tap", mods + steps[j][3], 1])
+                out.append([steps[i][0], steps[k - 1][1], "tap", mods + steps[j][3]])
                 i = k
                 continue
         out.append(steps[i])
@@ -98,28 +96,10 @@ def _combos(steps: list[list]) -> list[list]:
     return out
 
 
-def _multi_clicks(steps: list[list]) -> list[list]:
-    out: list[list] = []
-    for s in steps:
-        last = out[-1] if out else None
-        if (s[2] == "tap" and last and last[2] == "tap" and s[3] == last[3] and len(s[3]) == 1
-                and s[3][0].startswith("MOUSE") and s[0] - last[1] < MULTI_CLICK):
-            last[1], last[4] = s[1], last[4] + 1
-        else:
-            out.append(s)
-    return out
-
-
 def _line(s: list) -> str:
     op = s[2]
     if op == "tap":
-        keys = s[3]
-        if len(keys) == 1 and keys[0].startswith("MOUSE"):
-            button = keys[0][5:].lower()
-            if s[4] > 1:
-                return f'click("{button}", {s[4]})'
-            return "click()" if button == "left" else f'click("{button}")'
-        return f'press("{"+".join(macros.display(k) for k in keys)}")'
+        return f'press("{"+".join(macros.display(k) for k in s[3])}")'
     if op in ("down", "up"):
         return f'{op}("{macros.display(s[3])}")'
     if op == "wheel":
@@ -129,7 +109,7 @@ def _line(s: list) -> str:
 
 def to_script(events: list[tuple], timing: bool = True, moves: bool = True, trim_moves: bool = False) -> str:
     """The script for these events. trim_moves: drop movement after the last other step (the way to the Stop button)."""
-    steps = _multi_clicks(_combos(_taps(_drop_unpaired(_steps(events, moves, timing)))))
+    steps = _combos(_taps(_drop_unpaired(_steps(events, moves, timing))))
     if trim_moves:
         while steps and steps[-1][2] == "move":
             steps.pop()

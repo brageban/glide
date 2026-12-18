@@ -8,14 +8,15 @@ Macro script: one function call per line, Python-like.
     wait(50)            pause, ms
     down("Shift")       hold a key
     up("Shift")         release it
-    click()             left click; click("right"), click("left", 2) = double click
     scroll(3)           wheel up 3 notches; scroll(-3) down
     move(100, 0)        move the mouse by counts (in games this turns)
-    down("MouseLeft")   hold a mouse button (MouseLeft/Right/Middle/Back/Forward)
+    press("MouseRight") click a mouse button (MouseLeft/Right/Middle/Back/Forward)
+    down("MouseLeft")   hold one
     repeat(3):          run the indented lines below 3 times
         press("Space")
     # comment
-The first syntax (Ctrl+C, text: hello, wait 50, down Shift, up Shift) still works line by line.
+The first syntax (Ctrl+C, text: hello, wait 50, down Shift, up Shift) still works line by line, and so does
+click("right", 2) (removed from the editor: it is press("MouseRight") twice).
 """
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ ALIASES = {"CONTROL": "CTRL", "WINDOWS": "WIN", "SUPER": "WIN", "META": "WIN", "
            "DEL": "DELETE", "PGUP": "PAGEUP", "PGDN": "PAGEDOWN",
            "MOUSE1": "MOUSELEFT", "MOUSE2": "MOUSERIGHT", "MOUSE3": "MOUSEMIDDLE", "MOUSE4": "MOUSEBACK",
            "MOUSE5": "MOUSEFORWARD", "LMB": "MOUSELEFT", "RMB": "MOUSERIGHT", "MMB": "MOUSEMIDDLE"}
-# click("right") etc.
+# click("right") in older scripts
 CLICK_BUTTONS = {"left": "MOUSELEFT", "right": "MOUSERIGHT", "middle": "MOUSEMIDDLE", "back": "MOUSEBACK",
                  "forward": "MOUSEFORWARD"}
 
@@ -87,7 +88,6 @@ FUNCTIONS = {
     "wait": ("wait(50)", "wait(50)", "pause, in ms"),
     "down": ('down("")', 'down("Shift")', "hold a key down"),
     "up": ('up("")', 'up("Shift")', "release a held key"),
-    "click": ('click("")', 'click("right")', "click a mouse button (left if empty); 2nd number = times"),
     "scroll": ("scroll(3)", "scroll(-3)", "wheel notches, + up / - down"),
     "move": ("move(100, 0)", "move(100, 0)", "move the mouse by x, y counts"),
     "repeat": ("repeat(3):", "repeat(3):", "run the indented lines below n times"),
@@ -116,7 +116,7 @@ def _call(code: str) -> tuple[str, list]:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.keywords:
         raise ValueError("expected a call like wait(50)")
     name = node.func.id
-    if name not in FUNCTIONS:
+    if name not in FUNCTIONS and name != "click":
         raise ValueError(f"unknown function '{name}' (use {', '.join(FUNCTIONS)})")
     try:
         args = [ast.literal_eval(a) for a in node.args]
@@ -159,7 +159,8 @@ def _step(name: str, args: list) -> tuple:
         times = args[1] if len(args) == 2 else 1
         if not 1 <= times <= 100:
             raise ValueError("click() times must be 1..100")
-        return ("click", key, times)
+        tap = ("combo", [key])
+        return tap if times == 1 else ("repeat", times, [tap])
     if name == "scroll":
         n = _one(name, args, int, "a whole number of notches")
         if not n or abs(n) > 100:
@@ -197,7 +198,7 @@ def _legacy(s: str) -> tuple:
 def parse(script: str) -> list[tuple]:
     """Validate and compile a macro script. Raises ValueError with the line number.
     Steps: ("combo", keys), ("text", s), ("wait", ms), ("down", key), ("up", key), ("repeat", n, steps),
-    ("click", button key, times), ("scroll", notches), ("move", dx, dy)."""
+    ("scroll", notches), ("move", dx, dy)."""
     top: list = []
     stack = [(-1, top)]          # (indent of the block's lines, its step list); -1 = not known yet
     opened = False               # the previous line was repeat(...): the next must be indented more
@@ -227,12 +228,13 @@ def parse(script: str) -> list[tuple]:
                 raise ValueError("only repeat(n): opens a block")
             else:
                 step = _legacy(s)
-            if step[0] == "repeat" and not block:
+            opens = step[0] == "repeat" and not step[2]  # click("left", 2) is a repeat that is already filled
+            if opens and not block:
                 raise ValueError("repeat(n) needs a ':' at the end and indented lines below")
-            if block and step[0] != "repeat":
+            if block and not opens:
                 raise ValueError("only repeat(n): ends with ':'")
             stack[-1][1].append(step)
-            if step[0] == "repeat":
+            if opens:
                 stack.append((-1, step[2]))
                 opened = True
         except ValueError as e:
@@ -268,12 +270,6 @@ def play(steps: list[tuple], out=None) -> None:
                 out.key(arg, up=True)
                 if arg in held:
                     held.remove(arg)
-            elif op == "click":
-                for i in range(step[2]):
-                    if i:
-                        time.sleep(0.03)  # inside the double-click time
-                    out.key(arg, up=False)
-                    out.key(arg, up=True)
             elif op == "scroll":
                 out.scroll(arg)
             elif op == "move":
