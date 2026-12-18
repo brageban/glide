@@ -1,17 +1,28 @@
-# Desktop shortcut "Glide" that runs Glide from source through the venv's pythonw.exe (signed, so Smart App Control
-# allows it; an unsigned Glide.exe may be blocked). Needs .venv: run windows\build.ps1 once, or create it by hand.
-#   powershell -ExecutionPolicy Bypass -File windows\shortcut.ps1
+# Desktop shortcut "Glide". Uses dist\Glide\Glide.exe when it has been built (windows\build.ps1); otherwise runs
+# Glide from source through the venv's pythonw.exe, which is signed, so Smart App Control allows it even when it
+# blocks the unsigned Glide.exe.
+#   powershell -ExecutionPolicy Bypass -File windows\shortcut.ps1           (exe if built, else source)
+#   powershell -ExecutionPolicy Bypass -File windows\shortcut.ps1 -Source   (always source)
+param([switch]$Source)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root 'dist\Glide\Glide.exe'
 $pyw = Join-Path $root '.venv\Scripts\pythonw.exe'
-if (-not (Test-Path $pyw)) { throw "$pyw not found: create .venv first (windows\build.ps1)" }
 
 $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Glide.lnk'
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-$s.TargetPath = $pyw
-$s.Arguments = '-m glide'
-$s.WorkingDirectory = $root
-$s.IconLocation = (Join-Path $root 'icon.ico') + ',0'
+if (-not $Source -and (Test-Path $exe)) {
+    $s.TargetPath = $exe
+    $s.Arguments = ''
+    $s.WorkingDirectory = Split-Path $exe
+    $s.IconLocation = "$exe,0"
+} else {
+    if (-not (Test-Path $pyw)) { throw "$pyw not found: run windows\build.ps1 first" }
+    $s.TargetPath = $pyw
+    $s.Arguments = '-m glide'
+    $s.WorkingDirectory = $root
+    $s.IconLocation = (Join-Path $root 'icon.ico') + ',0'
+}
 $s.Description = 'Glide: mouse settings (DPI, buttons, lighting, macros)'
 $s.Save()
-Write-Host "Created $lnk"
+Write-Host "Created $lnk -> $($s.TargetPath) $($s.Arguments)"
