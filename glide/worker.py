@@ -46,6 +46,7 @@ class State:
     battery: str | None = None
     live_dpi: int = 0        # set when DPI can be changed live (0x2201); 0 = only by saving the profile
     current_dpi: int = 0     # what the mouse is at now (0x2201, or read-only 0x2202), 0 if unknown
+    stage: int = -1          # DPI stage in use (0-based), read on profile formats 7/8; -1 if unknown
     dpi_range: tuple[int, int, int] = (100, 25600, 50)  # min, max, step
     report_rates: list[int] = field(default_factory=list)
     zones: int = 0
@@ -61,6 +62,7 @@ class Worker(QObject):
     status = Signal(str)            # short message for the status bar
     battery = Signal(str)
     saved = Signal(object)          # State after a save
+    dpi_now = Signal(int)           # DPI after switching stage
 
     def __init__(self):
         super().__init__()
@@ -224,6 +226,8 @@ class Worker(QObject):
                     self.status.emit(f"First time with {info.name}: backing up its memory (about 10 s)…")
                     s.backup = str(ob.backup(folder, prefix=key))
                 s.profile = ob.read_profile(ob.active_profile_sector())
+                if s.profile.fmt in onboard.NEW_LAYOUT:
+                    s.stage = ob.current_stage()
                 if not s.live_dpi:  # no 0x2201 range: do not cap the sliders below what the profile already holds
                     s.dpi_range = (s.dpi_range[0], max(s.dpi_range[1], *(d_ for d_ in s.profile.dpis if d_)), s.dpi_range[2])
                 self.ob = ob
@@ -279,6 +283,20 @@ class Worker(QObject):
             self.status.emit("Saved to mouse. Works without this app running.")
         except hidpp.HidppError as e:
             self.status.emit(f"Save failed: {e}. Nothing half-written is used: the mouse checks the CRC.")
+
+    @Slot(int)
+    def set_stage(self, index: int):
+        """Switch the mouse to a DPI stage now (profile formats 7/8)."""
+        if not (self.dev and self.ob and self.state):
+            return
+        try:
+            self.ob.set_stage(index)
+            self.state.stage = index
+            if self.dev.has(hidpp.EXTENDED_DPI):
+                self.state.current_dpi = self.dev.ext_dpi()
+            self.dpi_now.emit(self.state.current_dpi)
+        except hidpp.HidppError as e:
+            self.status.emit(f"Stage not changed: {e}")
 
     @Slot(int)
     def live_dpi(self, dpi: int):

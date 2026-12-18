@@ -16,7 +16,7 @@ Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.0
 | Page | What |
 | --- | --- |
 | Devices | Every Logitech HID++ device, found automatically (receivers, USB, Bluetooth) within 5 s: connection, battery, model ID, unit ID, firmware, what Glide can set. The sidebar lists each device by type (mice, keyboards, headsets, microphones) with only the settings that device has indented under it; the one being edited is marked |
-| Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them |
+| Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them. PRO X 2 / X2: the In use column switches the stage at once |
 | Buttons | Per button, pick a category (Button, Function, Key combo, Macro, Nothing), then the action: mouse click; DPI or media key; key combo; macro. Nothing (or an empty key combo) disables the button. Press a button on the mouse and its row lights up (Windows), whatever it is set to except DPI functions and Nothing; meanwhile its macro or key combo does not act inside Glide. One button must stay Left click |
 | Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
 | Macros | Script per macro, one function per line: `press("Ctrl+C")`, `text("hi")`, `wait(50)`, `down("Shift")`, `up("Shift")`, `press("MouseRight")`, `scroll(-3)`, `move(100, 0)`, `repeat(3):` with indented lines. Suggestions while typing, colours, a button per function. Record (Windows): do it in any app or game, stop with F9, and it is written as a script. Optional start at login |

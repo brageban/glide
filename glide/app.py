@@ -135,6 +135,7 @@ def app_icon() -> QIcon:
 class DpiPage(QWidget):
     changed = Signal()
     try_dpi = Signal(int)
+    use_stage = Signal(int)   # formats 7/8: switch the mouse to this stage now
 
     def __init__(self):
         super().__init__()
@@ -164,7 +165,7 @@ class DpiPage(QWidget):
             self.grid.addWidget(sl, i + 1, 3)
             self.spins.append(sp)
             self.sliders.append(sl)
-        self.group.idToggled.connect(lambda i, on: on and self._edited(i))
+        self.group.idToggled.connect(lambda i, on: on and self._picked(i))
         self.grid.setColumnStretch(3, 1)
         self.live = label("", "muted")
         self.about = label("", "muted")
@@ -189,6 +190,21 @@ class DpiPage(QWidget):
         self.step = 50
         self._loading = False
         self._live_ok = False
+        self._fixed = False          # formats 7/8: the radios pick the stage in use, not the stored default
+        self._default_index = 0      # stored default stage, kept as is on those formats
+
+    def _picked(self, i: int):
+        if self._loading:
+            return
+        if self._fixed:
+            self.use_stage.emit(i)
+            self.live.setText(f"Switching to stage {i + 1}…")
+        else:
+            self._edited(i)
+
+    def stage_switched(self, dpi: int):
+        self.live.setText(f"Mouse now at {dpi} DPI (stage {self.group.checkedId() + 1}). "
+                          "Stage values apply when you Save to mouse.")
 
     def _snap(self, val: int) -> int:
         return round(val / self.step) * self.step
@@ -226,14 +242,14 @@ class DpiPage(QWidget):
         for i in range(5):
             self.spins[i].setValue(p.dpis[i] if p.dpis[i] else lo)
         self._live_ok = bool(s.live_dpi)
-        # Profile formats 7/8 (PRO X 2, PRO X2): which byte picks the starting stage is not known, and a reload keeps
-        # the stage in use. Show the stage in use instead of a choice that would do nothing.
+        # Profile formats 7/8 (PRO X 2, PRO X2): which byte picks the starting stage is not known, but the mouse can
+        # be switched to a stage (onboard profiles fn 0x0C): the radios show and pick the stage in use.
         fixed = p.fmt in NEW_LAYOUT
+        self._fixed = fixed
+        self._default_index = p.dpi_default_index
         self.def_head.setText("In use" if fixed else "Default")
-        for b in self.group.buttons():
-            b.setEnabled(not fixed)
         if fixed:
-            use = next((i for i in range(5) if p.dpis[i] == s.current_dpi), -1)
+            use = s.stage if 0 <= s.stage < 5 else next((i for i in range(5) if p.dpis[i] == s.current_dpi), -1)
             self.group.setExclusive(False)
             for b in self.group.buttons():
                 b.setChecked(False)
@@ -243,8 +259,8 @@ class DpiPage(QWidget):
         else:
             self.group.button(min(p.dpi_default_index, 4)).setChecked(True)
         self.about.setText(
-            "Stage values are stored in the mouse; it switches to a new value as soon as you Save to mouse. "
-            "Glide can't change which stage this mouse uses yet: put the DPI you want in the stage marked In use."
+            "Pick the stage the mouse uses: it switches at once. Stage values are stored in the mouse and apply when "
+            "you Save to mouse. Which stage it starts on after switching off is not set by Glide yet."
             if fixed else
             "The DPI button cycles through these. Changes apply to the mouse as you edit; Save to mouse keeps them "
             "after power-off." if s.live_dpi else
@@ -261,7 +277,8 @@ class DpiPage(QWidget):
         self._loading = False
 
     def values(self) -> dict:
-        return {"dpis": [sp.value() for sp in self.spins], "dpi_default_index": max(0, self.group.checkedId()),
+        default = self._default_index if self._fixed else max(0, self.group.checkedId())
+        return {"dpis": [sp.value() for sp in self.spins], "dpi_default_index": default,
                 "dpi_shift_index": self.shift.currentIndex(), "report_rate_ms": self.rate.currentData() or 1}
 
 
@@ -1200,6 +1217,7 @@ class Window(QMainWindow):
     trigger_seen = Signal(str)     # a macro trigger key (F13..F24) caught, from the input thread
     request_save = Signal(object)  # queued to the worker thread
     request_dpi = Signal(int)
+    request_stage = Signal(int)
     request_select = Signal(str)
 
     def __init__(self, engine: macros.MacroEngine):
@@ -1287,6 +1305,9 @@ class Window(QMainWindow):
                                              self.aim.set_mouse_dpi(s.current_dpi)))
         self.request_save.connect(self.worker.save)
         self.request_dpi.connect(self.worker.live_dpi)
+        self.request_stage.connect(self.worker.set_stage)
+        self.dpi.use_stage.connect(self.request_stage)
+        self.worker.dpi_now.connect(lambda d: (self.dpi.stage_switched(d), self.aim.set_mouse_dpi(d)))
         self.request_select.connect(self.worker.select)
         self.worker.devices.connect(self.devices.show_devices)
         self.worker.devices.connect(self._devices)

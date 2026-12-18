@@ -261,6 +261,14 @@ class Onboard:
             s = next((e.sector for e in self.entries if e.enabled), s)
         return s
 
+    def current_stage(self) -> int:
+        """DPI stage in use now (0-based). Reliable on formats 7/8; on older mice a live DPI change leaves it stale."""
+        return self.dev.call(ONBOARD_PROFILES, 0x0B)[0]
+
+    def set_stage(self, index: int) -> None:
+        """Switch to DPI stage `index` (0-based) now. Not stored: the profile decides the stage after power-on."""
+        self.dev.call(ONBOARD_PROFILES, 0x0C, bytes([index]))
+
     def read_profile(self, sector: int) -> Profile:
         if sector == DIRECTORY_SECTOR:
             raise HidppError("sector 0 is the profile directory, not a profile")
