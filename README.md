@@ -20,7 +20,7 @@ Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.0
 | Buttons | Per button, pick a category (Button, Function, Key combo, Macro), then the action: mouse click; DPI, media key or disabled; key combo; macro. One button must stay Left click |
 | Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
 | Macros | Script per macro (`Ctrl+C`, `text: hi`, `wait 50`, `down Shift`, `up Shift`). Optional start at login |
-| Aim | True in-game sensitivity: cm/360, counts per 360 and pixel skipping from game, sensitivity, DPI, resolution and FOV (Overwatch 2, Valorant, CS2, Apex, Call of Duty, or any game). Measure a 360 in the game (hotkey + raw mouse counts, Windows) to check it or to find an unlisted game's yaw |
+| Aim | True in-game sensitivity (cm/360) from game, in-game sensitivity and DPI: Overwatch 2, Valorant, CS2, Apex, Call of Duty, or any game. Measure a 360 in the game (F9 + raw mouse counts, Windows) to check it or to find an unlisted game's yaw |
 
 On first connect each mouse's original memory is backed up to `%APPDATA%\Glide\backups\` (Linux:
 `~/.config/glide/backups/`), one file per unit ID.

@@ -41,6 +41,7 @@ QPushButton#primary { background: #2b5cff; border: none; color: white; font-weig
 QPushButton#primary:disabled { background: #2c2e34; color: #6d7078; }
 QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
     padding: 4px 6px; selection-background-color: #2b5cff; }
+QSpinBox:disabled, QDoubleSpinBox:disabled { color: #6d7078; background: #1e1f23; }
 QComboBox QAbstractItemView { background: #17181b; selection-background-color: #2b5cff; }
 QListWidget { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px; padding: 4px; outline: none; }
 QListWidget::item { padding: 5px 6px; border-radius: 4px; }
@@ -530,7 +531,7 @@ class LightingPage(QWidget):
 
 
 class AimPage(QWidget):
-    """True in-game sensitivity: cm/360 from game, sensitivity, DPI and screen, and a measured 360 to check it."""
+    """True in-game sensitivity: cm/360 from game, sensitivity and DPI, and a measured 360 to check it."""
 
     def __init__(self):
         super().__init__()
@@ -547,34 +548,22 @@ class AimPage(QWidget):
         self.sens = QDoubleSpinBox(decimals=4, minimum=0.0001, maximum=10000, singleStep=0.1, keyboardTracking=False)
         self.dpi = QSpinBox(minimum=50, maximum=50000, singleStep=50, keyboardTracking=False)
         self.dpi_note = label("", "muted")
-        self.res_w = QSpinBox(minimum=320, maximum=15360, keyboardTracking=False)
-        self.res_h = QSpinBox(minimum=200, maximum=8640, keyboardTracking=False)
-        self.fov = QDoubleSpinBox(decimals=2, minimum=1, maximum=179, keyboardTracking=False)
-        self.fov_note = label("", "muted")
         self.yaw = QDoubleSpinBox(decimals=6, minimum=0.000001, maximum=100, singleStep=0.001, keyboardTracking=False)
         self.yaw_note = label("", "muted")
-        for w in (self.sens, self.dpi, self.res_w, self.res_h, self.fov, self.yaw):
+        for w in (self.sens, self.dpi, self.yaw):
             w.setButtonSymbols(QSpinBox.NoButtons)
             w.setFixedWidth(110)
         self.game.setFixedWidth(330)
-        self.sens_note = label("As typed in the game's settings", "muted")
+        self.sens_note = label("In-game value", "muted")
         g = QGridLayout()
         g.setHorizontalSpacing(14)
         g.setVerticalSpacing(8)
-        res = QHBoxLayout()
-        res.setSpacing(6)
-        res.addWidget(self.res_w)
-        res.addWidget(QLabel("x"))
-        res.addWidget(self.res_h)
-        res.addStretch()
         rows = [("Game", self.game, None), ("Sensitivity", self.sens, self.sens_note),
-                ("Mouse DPI", self.dpi, self.dpi_note), ("Resolution", res, None),
-                ("FOV", self.fov, self.fov_note), ("Yaw", self.yaw, self.yaw_note)]
+                ("Mouse DPI", self.dpi, self.dpi_note), ("Yaw", self.yaw, self.yaw_note)]
         for r, (name, w, note) in enumerate(rows):
-            g.addWidget(QLabel(name), r, 0)
-            if isinstance(w, QHBoxLayout):
-                g.addLayout(w, r, 1, 1, 2)
-            elif w is self.game:
+            name_label = QLabel(name)
+            g.addWidget(name_label, r, 0)
+            if w is self.game:
                 g.addWidget(w, r, 1, 1, 2)
             else:
                 g.addWidget(w, r, 1)
@@ -585,16 +574,14 @@ class AimPage(QWidget):
         # --- result ------------------------------------------------------------------
         self.big = QLabel(objectName="h1")
         self.details = label("", "muted")
-        self.pixels = label("")
-        v.addWidget(card(label("True sensitivity", "h2"), self.big, self.details, self.pixels))
+        v.addWidget(card(label("True sensitivity", "h2"), self.big, self.details))
         v.addWidget(card(label("Your setup", "h2"), g))
 
         # --- measure -----------------------------------------------------------------
         self.turns = QSpinBox(minimum=1, maximum=20, value=3)
         self.turns.setButtonSymbols(QSpinBox.NoButtons)
         self.turns.setFixedWidth(60)
-        self.key = QComboBox()
-        self.key.addItems(list(HOTKEYS))
+        self.hotkey_name = "F9"
         self.arm_btn = QPushButton("Start measuring", objectName="primary")
         self.arm_btn.clicked.connect(self._arm_clicked)
         self.measure_status = label("", "muted")
@@ -603,15 +590,9 @@ class AimPage(QWidget):
         mrow.addWidget(QLabel("Full turns"))
         mrow.addWidget(self.turns)
         mrow.addSpacing(20)
-        mrow.addWidget(QLabel("Hotkey"))
-        mrow.addWidget(self.key)
-        mrow.addSpacing(20)
         mrow.addWidget(self.arm_btn)
         mrow.addStretch()
-        how = ("Checks the real number in the game itself (mouse acceleration, a wrong setting or a different formula "
-               "would show up here). Start measuring, go into the game, put the crosshair on a sharp vertical edge, "
-               "press the hotkey, turn right the number of full turns until the edge is exactly back, press the hotkey "
-               "again. More turns = more accurate.")
+        how = "In the game: crosshair on an edge, press F9, turn right the full turns, press F9 back on the edge."
         self.measure_card = card(label("Measure a 360 in the game", "h2"), label(how, "muted"), mrow,
                                  self.measure_status, self.measure_result)
         v.addWidget(self.measure_card)
@@ -622,20 +603,16 @@ class AimPage(QWidget):
             self.counter.hotkey.connect(self._hotkey)
         else:
             self.arm_btn.setEnabled(False)
-            self.measure_status.setText("Measuring needs Windows for now; the numbers above work everywhere.")
+            self.measure_status.setText("Measuring needs Windows.")
         self._tick = QTimer(self, interval=100)
         self._tick.timeout.connect(self._show_count)
 
-        screen = QApplication.primaryScreen()
-        size = screen.size() * screen.devicePixelRatio() if screen else QSize(1920, 1080)
-        self.res_w.setValue(int(self.settings.get("width") or size.width()))
-        self.res_h.setValue(int(self.settings.get("height") or size.height()))
         self.dpi.setValue(int(self.settings.get("dpi") or 800))
         last = self.settings.get("game")
         if last and self.game.findText(last) >= 0:
             self.game.setCurrentIndex(self.game.findText(last))
         self.game.currentIndexChanged.connect(self._game_changed)
-        for w in (self.sens, self.fov, self.yaw, self.dpi, self.res_w, self.res_h):
+        for w in (self.sens, self.yaw, self.dpi):
             w.valueChanged.connect(self._edited)
         self._game_changed()
         self._loading = False
@@ -650,13 +627,10 @@ class AimPage(QWidget):
         g = self._current()
         saved = self.settings.setdefault("games", {}).get(self.game.currentText(), {})
         self.sens.setValue(saved.get("sens", g.sens_default if g else 1.0))
-        self.fov.setValue(saved.get("fov", g.fov if g else 103.0))
-        self.fov_note.setText("Horizontal degrees on a 16:9 screen. " + (g.fov_note if g else ""))
         custom = g is None
         self.yaw.setValue(g.yaw if g else self.settings.get("custom_yaw", 0.022))
         self.yaw.setEnabled(custom)
-        self.yaw_note.setText("Degrees per mouse count at sensitivity 1" +
-                              (": measure a 360 below to find it" if custom else ", fixed for this game"))
+        self.yaw_note.setText("Measure a 360 to find it" if custom else "Fixed per game")
         self.measure_result.setText(saved.get("measured", ""))
         self._loading = False
         self._edited()
@@ -666,14 +640,14 @@ class AimPage(QWidget):
             return
         name = self.game.currentText()
         entry = self.settings.setdefault("games", {}).setdefault(name, {})
-        entry.update(sens=self.sens.value(), fov=self.fov.value())
-        self.settings.update(game=name, width=self.res_w.value(), height=self.res_h.value(), dpi=self.dpi.value())
+        entry.update(sens=self.sens.value())
+        self.settings.update(game=name, dpi=self.dpi.value())
         if self._current() is None:
             self.settings["custom_yaw"] = self.yaw.value()
         aim.save(self.settings)
         self.dpi_note.setText("" if not self._mouse_dpi else
                               "From the mouse" if self.dpi.value() == self._mouse_dpi else
-                              f"Mouse is at {self._mouse_dpi}: changed here only")
+                              f"Mouse is at {self._mouse_dpi}")
         self._update()
 
     def set_mouse_dpi(self, dpi: int):
@@ -686,23 +660,9 @@ class AimPage(QWidget):
     # --- result ----------------------------------------------------------------------
     def _update(self):
         yaw, sens, dpi = self.yaw.value(), self.sens.value(), self.dpi.value()
-        w, h = self.res_w.value(), self.res_h.value()
-        counts = aim.counts_per_360(yaw, sens)
-        cm = aim.cm_per_360(counts, dpi)
+        cm = aim.cm_per_360(aim.counts_per_360(yaw, sens), dpi)
         self.big.setText(f"{cm:.1f} cm / 360°")
-        hfov = aim.hfov_for_screen(self.fov.value(), w, h)
-        self.details.setText(
-            f"{cm / aim.CM_PER_INCH:.2f} in / 360°  ·  {counts:,.0f} counts / 360°  ·  {yaw * sens:.5f}° per count  ·  "
-            f"eDPI {sens * dpi:,.0f}  ·  {hfov:.1f}° horizontal FOV at {w}x{h}")
-        cpp = aim.counts_per_pixel(yaw, sens, hfov, w)
-        if cpp >= 1:
-            self.pixels.setText(f"{cpp:.2f} counts per pixel at the screen centre: every pixel can be reached.")
-            self.pixels.setStyleSheet("")
-        else:
-            self.pixels.setText(f"{cpp:.2f} counts per pixel at the screen centre: each count jumps "
-                                f"{1 / cpp:.1f} pixels (pixel skipping). For the same cm/360, raise the DPI and lower "
-                                f"the in-game sensitivity by the same factor.")
-            self.pixels.setStyleSheet("color: #f0b357;")
+        self.details.setText(f"{cm / aim.CM_PER_INCH:.2f} in  ·  eDPI {sens * dpi:,.0f}")
 
     # --- measuring -------------------------------------------------------------------
     def _arm_clicked(self):
@@ -712,20 +672,20 @@ class AimPage(QWidget):
             self.arm_btn.setText("Start measuring")
             self.measure_status.setText("Cancelled.")
             return
-        key = self.key.currentText()
-        if not self.counter.arm(key):
-            self.measure_status.setText(f"{key} is taken by another program: pick another hotkey.")
+        key = next((k for k in HOTKEYS if self.counter.arm(k)), None)
+        if key is None:
+            self.measure_status.setText("F7 to F10 are all taken by other programs: close one and try again.")
             return
+        self.hotkey_name = key
         self.arm_btn.setText("Cancel")
-        self.measure_status.setText(f"Ready. In the game: crosshair on an edge, press {key}, turn right "
-                                    f"{self.turns.value()} full turn(s), press {key}.")
+        self.measure_status.setText(f"Ready: press {key} in the game.")
 
     def _hotkey(self):
-        key = self.key.currentText()
+        key = self.hotkey_name
         if not self.counter.counting:
             self.counter.start()
             self._tick.start()
-            self.measure_status.setText(f"Counting… turn right {self.turns.value()} full turn(s), then press {key}.")
+            self.measure_status.setText(f"Counting… press {key} after {self.turns.value()} turn(s).")
             return
         self.counter.stop()
         self._tick.stop()
@@ -735,29 +695,27 @@ class AimPage(QWidget):
 
     def _show_count(self):
         n = abs(self.counter.counts)
-        self.measure_status.setText(f"Counting… {n:,} counts = {aim.cm_per_360(n, self.dpi.value()):.1f} cm so far. "
-                                    f"Press {self.key.currentText()} when the edge is back.")
+        self.measure_status.setText(f"Counting… {aim.cm_per_360(n, self.dpi.value()):.1f} cm")
 
     def _finish(self, counts: int):
         turns = self.turns.value()
         if counts < 10:
-            self.measure_status.setText("No movement counted: try again (the game must be focused, mouse moved).")
+            self.measure_status.setText("No movement counted: try again.")
             return
         per = counts / turns
         cm = aim.cm_per_360(per, self.dpi.value())
         sens = self.sens.value()
-        text = f"Measured: {cm:.1f} cm / 360° ({per:,.0f} counts per turn at {self.dpi.value()} DPI)."
+        text = f"Measured: {cm:.1f} cm / 360°."
         expected = aim.counts_per_360(self.yaw.value(), sens)
         if self._current() is None:
             yaw = 360 / (per * sens)
             self.yaw.setValue(yaw)  # -> saved as custom_yaw
-            text += f" This game's yaw: {yaw:.6f}° per count at sensitivity 1 (now used above)."
+            text += f" Yaw set to {yaw:.6f}."
         elif expected:
             diff = (per - expected) / expected * 100
-            text += (f" The formula says {aim.cm_per_360(expected, self.dpi.value()):.1f} cm: "
-                     + ("a match (within the accuracy of turning by hand)." if abs(diff) <= 2 else
-                        f"{diff:+.1f}% off. Check the in-game sensitivity, Windows 'Enhance pointer precision' "
-                        f"(if the game uses it) and that you turned exactly {turns} time(s)."))
+            text += (" Matches." if abs(diff) <= 2 else
+                     f" {diff:+.1f}% off the expected {aim.cm_per_360(expected, self.dpi.value()):.1f} cm: check the "
+                     f"sensitivity, mouse acceleration and the number of turns.")
         self.measure_status.setText("Done.")
         self.measure_result.setText(text)
         self.settings["games"].setdefault(self.game.currentText(), {})["measured"] = text
