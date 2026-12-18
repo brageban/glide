@@ -1,12 +1,12 @@
-"""Macro script editor: colours, autocomplete (functions, and key names inside press/down/up), auto-indent, and a
-row of buttons that insert each function."""
+"""Macro script editor: colours, autocomplete (functions, key names inside press/down/up, buttons inside click),
+auto-indent, and buttons that insert each function."""
 from __future__ import annotations
 
 import re
 
 from PySide6.QtCore import QStringListModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QCompleter, QHBoxLayout, QPlainTextEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QCompleter, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from . import macros
 
@@ -15,13 +15,18 @@ NICE = {"CTRL": "Ctrl", "SHIFT": "Shift", "ALT": "Alt", "WIN": "Win", "ENTER": "
         "END": "End", "PAGEUP": "PageUp", "PAGEDOWN": "PageDown", "LEFT": "Left", "UP": "Up", "RIGHT": "Right",
         "DOWN": "Down", "PRINTSCREEN": "PrintScreen", "CAPSLOCK": "CapsLock", "VOLUMEUP": "VolumeUp",
         "VOLUMEDOWN": "VolumeDown", "MUTE": "Mute", "PLAYPAUSE": "PlayPause", "NEXTTRACK": "NextTrack",
-        "PREVTRACK": "PrevTrack", "MINUS": "Minus", "PLUS": "Plus", "COMMA": "Comma", "PERIOD": "Period"}
+        "PREVTRACK": "PrevTrack", "MINUS": "Minus", "PLUS": "Plus", "COMMA": "Comma", "PERIOD": "Period",
+        "MOUSELEFT": "MouseLeft", "MOUSERIGHT": "MouseRight", "MOUSEMIDDLE": "MouseMiddle", "MOUSEBACK": "MouseBack",
+        "MOUSEFORWARD": "MouseForward"}
 # modifiers and common keys first, then letters, digits, F-keys
 KEYS = list(NICE.values()) + [chr(c) for c in range(ord("A"), ord("Z") + 1)] + [str(d) for d in range(10)] + \
        [f"F{n}" for n in range(1, 25)]
 FUNCS = list(macros.FUNCTIONS)
+BUTTONS = list(macros.CLICK_BUTTONS)
+MOUSE_FUNCS = ("click", "scroll", "move")  # second row of buttons
 
 KEY_ARG = re.compile(r"\b(press|down|up)\(\s*(?:\"[^\"]*\"\s*,\s*)*\"([^\"]*)$")  # cursor inside a key string
+BUTTON_ARG = re.compile(r"\bclick\(\s*\"([^\"]*)$")  # cursor inside click("...")
 WORD = re.compile(r"[A-Za-z_]+$")
 
 COLOURS = {"func": "#7aa2ff", "string": "#8bd5a0", "number": "#f0b357", "comment": "#6d7078", "error": "#ff6b6b"}
@@ -37,7 +42,7 @@ def _fmt(colour: str, bold: bool = False) -> QTextCharFormat:
 
 class Highlighter(QSyntaxHighlighter):
     RULES = [(re.compile(r"\b(?:%s)\b(?=\s*\()" % "|".join(FUNCS)), _fmt(COLOURS["func"], True)),
-             (re.compile(r"\b\d+\b"), _fmt(COLOURS["number"])),
+             (re.compile(r"(?<![\w.])-?\d+\b"), _fmt(COLOURS["number"])),
              (re.compile(r"\"[^\"]*\"?|'[^']*'?"), _fmt(COLOURS["string"]))]
 
     def __init__(self, doc):
@@ -92,6 +97,9 @@ class MacroEdit(QPlainTextEdit):
         m = KEY_ARG.search(before)
         if m:
             return "key", m.group(2).split("+")[-1].lstrip()
+        m = BUTTON_ARG.search(before)
+        if m:
+            return "button", m.group(1).lstrip()
         if before.count('"') % 2 or macros._strip_comment(before) != before.rstrip():
             return "", ""  # inside other text, or in a comment
         w = WORD.search(before)
@@ -105,7 +113,7 @@ class MacroEdit(QPlainTextEdit):
         if not mode or (mode == "func" and not prefix and not force):
             popup.hide()
             return
-        items = KEYS if mode == "key" else [f"{n}  —  {macros.FUNCTIONS[n][2]}" for n in FUNCS]
+        items = {"key": KEYS, "button": BUTTONS}.get(mode) or [f"{n}  —  {macros.FUNCTIONS[n][2]}" for n in FUNCS]
         if mode != self._mode:
             self.model.setStringList(items)
             self._mode = mode
@@ -123,7 +131,7 @@ class MacroEdit(QPlainTextEdit):
     def _accept(self, chosen: str):
         c = self.textCursor()
         c.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, len(self._prefix))
-        if self._mode == "key":
+        if self._mode in ("key", "button"):
             c.insertText(chosen)
         else:
             name = chosen.split()[0]
@@ -136,16 +144,16 @@ class MacroEdit(QPlainTextEdit):
         """Insert a function call; put the cursor where the user types next (inside quotes, or on the number)."""
         start = c.selectionStart()
         c.insertText(snippet)
+        num = re.search(r"\d+", snippet)
         if '""' in snippet:
             c.setPosition(start + snippet.index('""') + 1)
-        else:
-            num = re.search(r"\d+", snippet)
+        elif num:
             c.setPosition(start + num.start())
             c.setPosition(start + num.end(), QTextCursor.KeepAnchor)
         self.setTextCursor(c)
         self.completer.popup().hide()
-        if '""' in snippet and snippet.split("(")[0] in ("press", "down", "up"):
-            self._refresh(force=True)  # straight on to the key list
+        if '""' in snippet and snippet.split("(")[0] in ("press", "down", "up", "click"):
+            self._refresh(force=True)  # straight on to the key / button list
 
     def insert_function(self, name: str):
         """From the buttons: put the call on its own line at the cursor, keeping the indent."""
@@ -199,18 +207,23 @@ class MacroEdit(QPlainTextEdit):
 
 
 class FunctionBar(QWidget):
-    """Small buttons, one per function: click to insert it into the editor."""
+    """Small buttons, one per function: click to insert it into the editor. Keyboard row, then mouse row."""
     chosen = Signal(str)
 
     def __init__(self):
         super().__init__()
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(6)
-        for name, (_snippet, example, help_) in macros.FUNCTIONS.items():
-            b = QPushButton(name + ("():" if name == "repeat" else "()"), objectName="chip")
-            b.setToolTip(f"{example}  —  {help_}")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _c=False, n=name: self.chosen.emit(n))
-            h.addWidget(b)
-        h.addStretch()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        for names in ([n for n in FUNCS if n not in MOUSE_FUNCS], list(MOUSE_FUNCS)):
+            h = QHBoxLayout()
+            h.setSpacing(6)
+            for name in names:
+                _snippet, example, help_ = macros.FUNCTIONS[name]
+                b = QPushButton(name + ("():" if name == "repeat" else "()"), objectName="chip")
+                b.setToolTip(f"{example}  —  {help_}")
+                b.setCursor(Qt.PointingHandCursor)
+                b.clicked.connect(lambda _c=False, n=name: self.chosen.emit(n))
+                h.addWidget(b)
+            h.addStretch()
+            v.addLayout(h)

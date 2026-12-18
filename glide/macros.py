@@ -8,6 +8,10 @@ Macro script: one function call per line, Python-like.
     wait(50)            pause, ms
     down("Shift")       hold a key
     up("Shift")         release it
+    click()             left click; click("right"), click("left", 2) = double click
+    scroll(3)           wheel up 3 notches; scroll(-3) down
+    move(100, 0)        move the mouse by counts (in games this turns)
+    down("MouseLeft")   hold a mouse button (MouseLeft/Right/Middle/Back/Forward)
     repeat(3):          run the indented lines below 3 times
         press("Space")
     # comment
@@ -42,9 +46,14 @@ KEY_NAMES = ({chr(c) for c in range(ord("A"), ord("Z") + 1)} | {str(d) for d in 
              | {"CTRL", "SHIFT", "ALT", "WIN", "ENTER", "ESC", "TAB", "SPACE", "BACKSPACE", "DELETE", "INSERT",
                 "HOME", "END", "PAGEUP", "PAGEDOWN", "LEFT", "UP", "RIGHT", "DOWN", "PRINTSCREEN", "CAPSLOCK",
                 "VOLUMEUP", "VOLUMEDOWN", "MUTE", "PLAYPAUSE", "NEXTTRACK", "PREVTRACK", "MINUS", "PLUS", "COMMA",
-                "PERIOD"})
+                "PERIOD"} | {"MOUSELEFT", "MOUSERIGHT", "MOUSEMIDDLE", "MOUSEBACK", "MOUSEFORWARD"})
 ALIASES = {"CONTROL": "CTRL", "WINDOWS": "WIN", "SUPER": "WIN", "META": "WIN", "RETURN": "ENTER", "ESCAPE": "ESC",
-           "DEL": "DELETE", "PGUP": "PAGEUP", "PGDN": "PAGEDOWN"}
+           "DEL": "DELETE", "PGUP": "PAGEUP", "PGDN": "PAGEDOWN",
+           "MOUSE1": "MOUSELEFT", "MOUSE2": "MOUSERIGHT", "MOUSE3": "MOUSEMIDDLE", "MOUSE4": "MOUSEBACK",
+           "MOUSE5": "MOUSEFORWARD", "LMB": "MOUSELEFT", "RMB": "MOUSERIGHT", "MMB": "MOUSEMIDDLE"}
+# click("right") etc.
+CLICK_BUTTONS = {"left": "MOUSELEFT", "right": "MOUSERIGHT", "middle": "MOUSEMIDDLE", "back": "MOUSEBACK",
+                 "forward": "MOUSEFORWARD"}
 
 
 def key_name(name: str) -> str:
@@ -63,9 +72,13 @@ FUNCTIONS = {
     "wait": ("wait(50)", "wait(50)", "pause, in ms"),
     "down": ('down("")', 'down("Shift")', "hold a key down"),
     "up": ('up("")', 'up("Shift")', "release a held key"),
+    "click": ('click("")', 'click("right")', "click a mouse button (left if empty); 2nd number = times"),
+    "scroll": ("scroll(3)", "scroll(-3)", "wheel notches, + up / - down"),
+    "move": ("move(100, 0)", "move(100, 0)", "move the mouse by x, y counts"),
     "repeat": ("repeat(3):", "repeat(3):", "run the indented lines below n times"),
 }
 MAX_REPEAT = 1000
+MAX_MOVE = 20000
 
 
 def _strip_comment(line: str) -> str:
@@ -120,6 +133,29 @@ def _step(name: str, args: list) -> tuple:
         return ("wait", int(ms))
     if name in ("down", "up"):
         return (name, key_name(_one(name, args, str, "one key in quotes")))
+    if name == "click":
+        if len(args) > 2 or (args and not isinstance(args[0], str)) or \
+                (len(args) == 2 and (not isinstance(args[1], int) or isinstance(args[1], bool))):
+            raise ValueError('click() takes a button and how many times, e.g. click("left", 2)')
+        button = (args[0].strip().lower() if args else "") or "left"
+        key = CLICK_BUTTONS.get(button) or key_name(button)
+        if not key.startswith("MOUSE"):
+            raise ValueError(f"click(): '{args[0]}' is not a mouse button (left, right, middle, back, forward)")
+        times = args[1] if len(args) == 2 else 1
+        if not 1 <= times <= 100:
+            raise ValueError("click() times must be 1..100")
+        return ("click", key, times)
+    if name == "scroll":
+        n = _one(name, args, int, "a whole number of notches")
+        if not n or abs(n) > 100:
+            raise ValueError("scroll() must be -100..100, not 0")
+        return ("scroll", n)
+    if name == "move":
+        if len(args) != 2 or not all(isinstance(a, int) and not isinstance(a, bool) for a in args):
+            raise ValueError("move() takes two whole numbers, e.g. move(100, 0)")
+        if any(abs(a) > MAX_MOVE for a in args):
+            raise ValueError(f"move() must be within ±{MAX_MOVE}")
+        return ("move", args[0], args[1])
     n = _one(name, args, int, "a whole number")
     if not 1 <= n <= MAX_REPEAT:
         raise ValueError(f"repeat() must be 1..{MAX_REPEAT}")
@@ -145,7 +181,8 @@ def _legacy(s: str) -> tuple:
 
 def parse(script: str) -> list[tuple]:
     """Validate and compile a macro script. Raises ValueError with the line number.
-    Steps: ("combo", keys), ("text", s), ("wait", ms), ("down", key), ("up", key), ("repeat", n, steps)."""
+    Steps: ("combo", keys), ("text", s), ("wait", ms), ("down", key), ("up", key), ("repeat", n, steps),
+    ("click", button key, times), ("scroll", notches), ("move", dx, dy)."""
     top: list = []
     stack = [(-1, top)]          # (indent of the block's lines, its step list); -1 = not known yet
     opened = False               # the previous line was repeat(...): the next must be indented more
@@ -216,6 +253,16 @@ def play(steps: list[tuple], out=None) -> None:
                 out.key(arg, up=True)
                 if arg in held:
                     held.remove(arg)
+            elif op == "click":
+                for i in range(step[2]):
+                    if i:
+                        time.sleep(0.03)  # inside the double-click time
+                    out.key(arg, up=False)
+                    out.key(arg, up=True)
+            elif op == "scroll":
+                out.scroll(arg)
+            elif op == "move":
+                out.move(arg, step[2])
             elif op == "combo":
                 for k in arg:
                     out.key(k, up=False)

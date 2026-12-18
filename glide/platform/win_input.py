@@ -1,4 +1,5 @@
-"""Windows input: low-level keyboard hook (catch and swallow F13..F24) and SendInput (play macros)."""
+"""Windows input: low-level keyboard hook (catch and swallow F13..F24) and SendInput (play macros: keys, text,
+mouse buttons, wheel, movement)."""
 from __future__ import annotations
 
 import ctypes
@@ -16,6 +17,10 @@ VK = {**{chr(c): c for c in range(ord("A"), ord("Z") + 1)}, **{str(d): 0x30 + d 
       "PLAYPAUSE": 0xB3, "NEXTTRACK": 0xB0, "PREVTRACK": 0xB1, "MINUS": 0xBD, "PLUS": 0xBB, "COMMA": 0xBC,
       "PERIOD": 0xBE}
 EXTENDED = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B}
+# mouse button -> (down flag, up flag, mouseData): MOUSEEVENTF_* ; X buttons say which in mouseData
+MOUSE_BUTTON = {"MOUSELEFT": (0x0002, 0x0004, 0), "MOUSERIGHT": (0x0008, 0x0010, 0), "MOUSEMIDDLE": (0x0020, 0x0040, 0),
+                "MOUSEBACK": (0x0080, 0x0100, 1), "MOUSEFORWARD": (0x0080, 0x0100, 2)}
+MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, WHEEL_DELTA = 0x0001, 0x0800, 120
 TRIGGER_VK = {0x7C + n - 13: f"F{n}" for n in range(13, 25)}  # VK_F13..VK_F24
 
 
@@ -67,9 +72,24 @@ class WinInput:
         self._wanted = None
 
     def key(self, name: str, up: bool) -> None:
+        if name in MOUSE_BUTTON:
+            down_flag, up_flag, data = MOUSE_BUTTON[name]
+            self._mouse(0, 0, data, up_flag if up else down_flag)
+            return
         vk = VK[name]
         flags = (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED else 0)
         _send(INPUT(type=1, u=_U(ki=KEYBDINPUT(vk, 0, flags, 0, MAGIC))))
+
+    def _mouse(self, dx: int, dy: int, data: int, flags: int) -> None:
+        _send(INPUT(type=0, u=_U(mi=MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, MAGIC))))
+
+    def scroll(self, notches: int) -> None:
+        """Wheel: positive = up (away from you)."""
+        self._mouse(0, 0, notches * WHEEL_DELTA, MOUSEEVENTF_WHEEL)
+
+    def move(self, dx: int, dy: int) -> None:
+        """Relative move in mouse counts (games reading raw input see exactly these)."""
+        self._mouse(dx, dy, 0, MOUSEEVENTF_MOVE)
 
     def text(self, s: str) -> None:
         raw = s.encode("utf-16-le")

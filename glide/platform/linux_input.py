@@ -18,7 +18,7 @@ except ImportError:  # optional dependency
     evdev = None
     e = None
 
-UINPUT_NAME = "Glide virtual keyboard"
+UINPUT_NAME = "Glide virtual keyboard"  # also has mouse buttons, wheel and movement
 
 
 def _codes() -> dict[str, int]:
@@ -33,7 +33,9 @@ def _codes() -> dict[str, int]:
               "CAPSLOCK": e.KEY_CAPSLOCK, "VOLUMEUP": e.KEY_VOLUMEUP, "VOLUMEDOWN": e.KEY_VOLUMEDOWN,
               "MUTE": e.KEY_MUTE, "PLAYPAUSE": e.KEY_PLAYPAUSE, "NEXTTRACK": e.KEY_NEXTSONG,
               "PREVTRACK": e.KEY_PREVIOUSSONG, "MINUS": e.KEY_MINUS, "PLUS": e.KEY_EQUAL, "COMMA": e.KEY_COMMA,
-              "PERIOD": e.KEY_DOT})
+              "PERIOD": e.KEY_DOT,
+              "MOUSELEFT": e.BTN_LEFT, "MOUSERIGHT": e.BTN_RIGHT, "MOUSEMIDDLE": e.BTN_MIDDLE,
+              "MOUSEBACK": e.BTN_SIDE, "MOUSEFORWARD": e.BTN_EXTRA})
     return m
 
 
@@ -67,7 +69,8 @@ class LinuxInput:
         self.ascii = _ascii_map()
         self.triggers = {getattr(e, f"KEY_F{n}"): f"F{n}" for n in range(13, 25)}
         try:
-            self._ui = evdev.UInput({e.EV_KEY: sorted(set(self.codes.values()))}, name=UINPUT_NAME)
+            self._ui = evdev.UInput({e.EV_KEY: sorted(set(self.codes.values())),
+                                     e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}, name=UINPUT_NAME)
         except (OSError, evdev.UInputError) as err:
             self.problem = f"Macros cannot type: no access to /dev/uinput ({err}). Install linux/70-glide.rules."
 
@@ -75,6 +78,19 @@ class LinuxInput:
     def key(self, name: str, up: bool) -> None:
         if self._ui:
             self._ui.write(e.EV_KEY, self.codes[name], 0 if up else 1)
+            self._ui.syn()
+
+    def scroll(self, notches: int) -> None:
+        """Wheel: positive = up (away from you)."""
+        if self._ui:
+            self._ui.write(e.EV_REL, e.REL_WHEEL, notches)
+            self._ui.syn()
+
+    def move(self, dx: int, dy: int) -> None:
+        """Relative move in mouse counts."""
+        if self._ui:
+            self._ui.write(e.EV_REL, e.REL_X, dx)
+            self._ui.write(e.EV_REL, e.REL_Y, dy)
             self._ui.syn()
 
     def text(self, s: str) -> None:
