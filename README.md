@@ -15,7 +15,7 @@ Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.0
 
 | Page | What |
 | --- | --- |
-| Devices | Every Logitech HID++ device, found automatically (receivers, USB, Bluetooth) within 5 s: connection, battery, model ID, unit ID, firmware, what Glide can set. Pick the one to configure |
+| Devices | Every Logitech HID++ device, found automatically (receivers, USB, Bluetooth) within 5 s: connection, battery, model ID, unit ID, firmware, what Glide can set. The sidebar lists each device by type (mice, keyboards, headsets, microphones) with only the settings that device has indented under it; the one being edited is marked |
 | Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them |
 | Buttons | Per button, pick a category (Button, Function, Key combo, Macro), then the action: mouse click; DPI, media key or disabled; key combo; macro. One button must stay Left click |
 | Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
@@ -43,6 +43,7 @@ Other brands use their own protocols; a driver would go next to `glide/logitech/
 | `glide/platform/` | OS parts: macro input (`win_input.py`, `linux_input.py`), autostart and Dynamic Lighting (`system.py`) |
 | `glide/worker.py` | Background thread: device discovery and all mouse I/O |
 | `glide/app.py` | Qt window |
+| `glide/sidebar.py` | Device tree sidebar |
 | `windows/` | Build script for the Windows build |
 | `linux/` | udev rule, installer, Dockerfile for the Linux build |
 

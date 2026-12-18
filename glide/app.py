@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
 
 from . import aim, macros, recorder
 from .macro_editor import FunctionBar, MacroEdit
+from .sidebar import ICON_FONT, ICONS, Row, Sidebar
 from .platform import devices as sysdevices, system
 from .platform.rawcount import AVAILABLE as RAW_OK, HOTKEYS, RawCounter
 
@@ -34,10 +35,10 @@ STYLE = """
 * { font-family: 'Segoe UI'; font-size: 10pt; color: #e6e6e6; }
 QMainWindow, QWidget#root { background: #1b1c1f; }
 QListWidget#nav { background: #141518; border: none; border-radius: 0; padding: 8px 0 0 0; }
-QListWidget#nav::item { padding: 10px 18px; border-radius: 6px; margin: 2px 8px; }
-QListWidget#nav::item:selected { background: #2b5cff; color: white; }
-QListWidget#nav::item:hover:!selected { background: #24262b; }
+QListWidget#nav::item, QListWidget#nav::item:selected, QListWidget#nav::item:hover { background: transparent; }
 QFrame#card { background: #232429; border-radius: 10px; }
+QFrame#banner { background: #20253a; border: 1px solid #2b3d6e; border-radius: 10px; }
+QLabel#bannerName { font-size: 14pt; font-weight: 600; }
 QLabel#h1 { font-size: 15pt; font-weight: 600; }
 QLabel#h2 { font-size: 11pt; font-weight: 600; }
 QLabel#muted { color: #9a9ca3; }
@@ -963,9 +964,9 @@ class DevicesPage(QWidget):
         super().__init__()
         v = QVBoxLayout(self)
         v.setSpacing(10)
-        v.addWidget(label("Devices", "h1"))
-        v.addWidget(label("Found automatically within 5 s of plugging in or switching on. Logitech devices can be "
-                          "configured: click Configure. Other devices are recognised only.", "muted"))
+        v.addWidget(label("All devices", "h1"))
+        v.addWidget(label("Everything Glide sees, found within 5 s of plugging in. Logitech devices also appear in "
+                          "the list on the left with their settings.", "muted"))
         self.list = QVBoxLayout()
         self.list.setSpacing(8)
         v.addLayout(self.list)
@@ -1009,7 +1010,7 @@ class DevicesPage(QWidget):
             g.addWidget(vl, r, 1)
         g.setColumnStretch(1, 1)
         if i.configurable:
-            b = QPushButton("Configuring" if sel else "Configure", objectName="" if sel else "primary")
+            b = QPushButton("Editing" if sel else "Open", objectName="" if sel else "primary")
             b.setEnabled(not sel)
             b.clicked.connect(lambda _c=False, k=i.key: self.chosen.emit(k))
             g.addWidget(b, 0, 2, Qt.AlignRight)
@@ -1046,6 +1047,118 @@ class DevicesPage(QWidget):
                 self.list.addWidget(c)
 
 
+SECTION = {"Mouse": "Mice", "Keyboard": "Keyboards", "Sound output": "Headsets & speakers",
+           "Microphone": "Microphones", "Other": "Other devices"}
+TYPE_WORD = {"Mouse": "Mouse", "Keyboard": "Keyboard", "Sound output": "Headset", "Microphone": "Microphone",
+             "Other": "Device"}
+
+
+def device_pages(info, state) -> list[str]:
+    """The settings a loaded device gets, by type and by what it supports."""
+    if state is None or state.key != info.key or state.profile is None:
+        return []
+    pages = {"Mouse": ["Sensitivity", "Buttons"]}.get(device_type(info.kind), [])
+    if state.zones:
+        pages.append("Lighting")
+    return pages
+
+
+def icon_label(name: str, size: int) -> QLabel:
+    lb = QLabel(ICONS.get(name, "") if ICON_FONT else "")
+    lb.setStyleSheet(f"font-family: '{ICON_FONT}'; font-size: {size}pt;")  # the app-wide * rule beats setFont
+    return lb
+
+
+class DeviceBanner(QFrame):
+    """Top of every device page: which device you are editing."""
+
+    def __init__(self, save: QPushButton):
+        super().__init__(objectName="banner")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(18, 12, 18, 12)
+        h.setSpacing(14)
+        self.icon = icon_label("Mouse", 22)
+        self.icon.setStyleSheet(self.icon.styleSheet() + " color: #7aa2ff;")
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        self.name = QLabel("", objectName="bannerName")
+        self.sub = label("", "muted")
+        text.addWidget(self.name)
+        text.addWidget(self.sub)
+        h.addWidget(self.icon)
+        h.addLayout(text, 1)
+        h.addWidget(save, 0, Qt.AlignVCenter)
+
+    def show_device(self, info, state):
+        group = device_type(info.kind)
+        self.icon.setText(ICONS.get(group, "") if ICON_FONT else "")
+        self.name.setText(info.name)
+        battery = (state.battery if state and state.key == info.key and state.battery else info.battery)
+        parts = [TYPE_WORD[group], info.connection] + ([f"Battery {battery}"] if battery and info.online else [])
+        if not info.online:
+            parts.append("asleep or off")
+        self.sub.setText("  ·  ".join(p for p in parts if p))
+
+
+class DevicePage(QWidget):
+    """A device's own page: its details and links to its settings."""
+    open_page = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.v = QVBoxLayout(self)
+        self.v.setSpacing(14)
+        self.key = None
+
+    def show_device(self, info, state, loading: bool):
+        self.key = info.key
+        while self.v.count():
+            it = self.v.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.v.addWidget(label("Settings", "h1"))
+        pages = device_pages(info, state)
+        if pages:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            for name in pages:
+                b = QPushButton(f"{name}  →", objectName="primary" if name == pages[0] else "")
+                b.clicked.connect(lambda _c=False, n=name: self.open_page.emit(n))
+                row.addWidget(b)
+            row.addStretch()
+            box = QWidget()
+            box.setLayout(row)
+            self.v.addWidget(card(box))
+        else:
+            if loading:
+                why = "Reading the settings from the device…"
+            elif not info.online:
+                why = "The device is asleep or off. Move it or switch it on."
+            elif not info.configurable:
+                why = f"Glide cannot change settings on this {TYPE_WORD[device_type(info.kind)].lower()} yet."
+            elif state is not None and state.key == info.key and state.profile is None:
+                why = "This mouse has no onboard memory Glide can write."
+            else:
+                why = "Not loaded."
+            self.v.addWidget(card(label(why, "muted")))
+        self.v.addWidget(label("About", "h2"))
+        g = QGridLayout()
+        g.setHorizontalSpacing(18)
+        rows = [("Connection", info.connection), ("Battery", info.battery or "unknown"),
+                ("Model ID", info.model_id or "unknown"), ("Unit ID", info.unit_id or "unknown"),
+                ("Firmware", info.firmware or "unknown"), ("Glide can set", ", ".join(info.capabilities) or "nothing")]
+        for r, (k, val) in enumerate(rows):
+            g.addWidget(label(k, "muted"), r, 0)
+            vl = QLabel(val)
+            vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            g.addWidget(vl, r, 1)
+        g.setColumnStretch(1, 1)
+        box = QWidget()
+        box.setLayout(g)
+        self.v.addWidget(card(box))
+        self.v.addStretch()
+
+
 class Window(QMainWindow):
     request_save = Signal(object)  # queued to the worker thread
     request_dpi = Signal(int)
@@ -1056,36 +1169,34 @@ class Window(QMainWindow):
         self.engine = engine
         self.setWindowTitle(APP)
         self.setWindowIcon(app_icon())
-        self.resize(900, 600)
+        self.resize(1000, 640)
         root = QWidget(objectName="root")
         self.setCentralWidget(root)
         outer = QHBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
-        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros", "Aim"):
-            self.nav.addItem(t)
-        outer.addWidget(self.nav)
+        self.sidebar = Sidebar()
+        outer.addWidget(self.sidebar)
 
         main = QVBoxLayout()
         main.setContentsMargins(24, 18, 24, 18)
-        head = QHBoxLayout()
-        self.title = QLabel("Looking for your mouse…", objectName="h2")
-        self.batt = QLabel("", objectName="muted")
+        main.setSpacing(14)
         self.save_btn = QPushButton("Save to mouse", objectName="primary", enabled=False)
-        head.addWidget(self.title)
-        head.addSpacing(14)
-        head.addWidget(self.batt)
-        head.addStretch()
-        head.addWidget(self.save_btn)
-        main.addLayout(head)
+        self.banner = DeviceBanner(self.save_btn)
+        self.banner.hide()
+        main.addWidget(self.banner)
 
         self.devices = DevicesPage()
+        self.device_page = DevicePage()
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
         self.aim = AimPage()
+        self.pages = {("all",): self.devices, ("device",): self.device_page, "Sensitivity": self.dpi,
+                      "Buttons": self.buttons, "Lighting": self.light, ("tool", "Macros"): self.macros,
+                      ("tool", "Aim"): self.aim}
         self.stack = QStackedWidget()
-        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros, self.aim):
+        self._scroll: dict[int, QScrollArea] = {}
+        for p in self.pages.values():
             # scroll instead of squeezing: in a short window Qt would shrink rows below their buttons' height
             p.setObjectName("pageBody")
             sc = QScrollArea(objectName="page", widgetResizable=True, frameShape=QFrame.NoFrame,
@@ -1093,10 +1204,19 @@ class Window(QMainWindow):
             sc.setWidget(p)
             sc.viewport().setAutoFillBackground(False)
             self.stack.addWidget(sc)
+            self._scroll[id(p)] = sc
         main.addWidget(self.stack, 1)
         outer.addLayout(main, 1)
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.setCurrentRow(1)
+
+        self.infos: list = []        # DeviceInfo of every Logitech device found
+        self.state: State | None = None   # the device being edited, once loaded
+        self.pending: str | None = None   # key of the device being loaded
+        self.target: tuple = ("all",)     # what is shown: ("all",) ("device", key) ("page", key, name) ("tool", name)
+        self._open_after_load: str | None = None
+        self._auto = True                 # until the user picks something: open the first device's settings
+        self.sidebar.opened.connect(lambda t: self._open(t, user=True))
+        self.device_page.open_page.connect(lambda n: self._open(("page", self.device_page.key, n), user=True))
+        self._refresh()
         self.statusBar().showMessage("Starting…")
         self._set_editable(False)
 
@@ -1114,14 +1234,15 @@ class Window(QMainWindow):
         self.worker.connected.connect(self._connected)
         self.worker.disconnected.connect(self._disconnected)
         self.worker.status.connect(lambda m: self.statusBar().showMessage(m))
-        self.worker.battery.connect(lambda b: self.batt.setText(f"Battery {b}"))
+        self.worker.battery.connect(self._battery)
         self.worker.saved.connect(lambda s: (self.save_btn.setEnabled(False), self.dpi.show_current(s),
                                              self.aim.set_mouse_dpi(s.current_dpi)))
         self.request_save.connect(self.worker.save)
         self.request_dpi.connect(self.worker.live_dpi)
         self.request_select.connect(self.worker.select)
         self.worker.devices.connect(self.devices.show_devices)
-        self.devices.chosen.connect(self._choose)
+        self.worker.devices.connect(self._devices)
+        self.devices.chosen.connect(lambda k: self._open(("device", k), user=True))
         self.dpi.try_dpi.connect(self._try_dpi)
         self._dpi_timer = QTimer(self, singleShot=True, interval=120)
         self._dpi_timer.timeout.connect(lambda: self.request_dpi.emit(self._pending_dpi))
@@ -1162,46 +1283,143 @@ class Window(QMainWindow):
         self._pending_dpi = dpi
         self._dpi_timer.start()
 
-    def _choose(self, key: str):
+    # --- navigation ------------------------------------------------------------------
+    def _info(self, key):
+        return next((i for i in self.infos if i.key == key), None)
+
+    def _rows(self) -> list[Row]:
+        rows = [Row("item", "All devices", ("all",), icon="all")]
+        groups: dict[str, list] = {}
+        for info in self.infos:
+            groups.setdefault(device_type(info.kind), []).append(info)
+        if not self.infos:
+            rows += [Row("section", "Devices"), Row("device", "Looking for devices…", (), icon="Mouse",
+                                                    sub="Plug in or switch on", dot="#6d7078")]
+        for group in [*TYPES, "Other"]:
+            if group not in groups:
+                continue
+            rows.append(Row("section", SECTION[group]))
+            for info in groups[group]:
+                active = self.state is not None and self.state.key == info.key
+                if info.key == self.pending:
+                    status = "Loading…"
+                elif not info.online:
+                    status = "Asleep or off"
+                elif active:
+                    status = "Editing"
+                else:
+                    status = "Connected" if info.configurable else "Not configurable"
+                battery = self.state.battery if active and self.state.battery else info.battery
+                if battery and info.online:
+                    status += f"  ·  {battery}"
+                rows.append(Row("device", info.name, ("device", info.key), icon=group, sub=status,
+                                dot="#3ccf6e" if info.online else "#6d7078", active=active))
+                pages = device_pages(info, self.state)
+                rows += [Row("page", n, ("page", info.key, n), icon=n, active=True, last=k == len(pages) - 1)
+                         for k, n in enumerate(pages)]
+        rows += [Row("section", "Tools"), Row("item", "Macros", ("tool", "Macros"), icon="Macros"),
+                 Row("item", "Aim", ("tool", "Aim"), icon="Aim")]
+        return rows
+
+    def _refresh(self):
+        """Sidebar, banner and the device page from the current state."""
+        self.sidebar.build(self._rows(), self.target)
+        info = self._info(self.target[1]) if self.target[0] in ("device", "page") else None
+        self.banner.setVisible(info is not None)
+        self.save_btn.setVisible(self.target[0] == "page")
+        if info is not None:
+            self.banner.show_device(info, self.state)
+            if self.target[0] == "device":
+                self.device_page.show_device(info, self.state, loading=info.key == self.pending)
+
+    def _open(self, target: tuple, user: bool = False):
+        if user:
+            self._auto = False
+        if target[0] in ("device", "page"):
+            info = self._info(target[1])
+            if info is None:
+                target = ("all",)
+            elif target[0] == "page" and target[2] not in device_pages(info, self.state):
+                target = ("device", info.key)
+            elif (info.configurable and info.online and (self.state is None or self.state.key != info.key)
+                  and self.pending != info.key):
+                if not self._choose(info.key):
+                    self.sidebar.select(self.target)  # stay where we were
+                    return
+                self._open_after_load = info.key
+        self.target = target
+        page = self.pages.get(target[2] if target[0] == "page" else target[:1] if target[0] != "tool" else target)
+        self.stack.setCurrentWidget(self._scroll[id(page)])
+        self._refresh()
+
+    def _choose(self, key: str) -> bool:
+        """Start loading another device. False if the user keeps unsaved changes instead."""
         if self.save_btn.isEnabled() and QMessageBox.question(
-                self, APP, "Unsaved changes on this mouse will be lost. Switch device?") != QMessageBox.Yes:
-            return
+                self, APP, "Unsaved changes on this device will be lost. Switch device?") != QMessageBox.Yes:
+            return False
         self.devices.set_selected(key)
         self._set_editable(False)
-        self.title.setText("Loading…")
+        self.save_btn.setEnabled(False)
+        self.state = None
+        self.pending = key
         self.request_select.emit(key)
+        return True
+
+    def _devices(self, infos: list):
+        self.infos = infos
+        if self.target[0] in ("device", "page") and self._info(self.target[1]) is None:
+            self._open(("all",))  # it went away
+        else:
+            self._refresh()
+
+    def _battery(self, b: str):
+        if self.state is not None:
+            self.state.battery = b
+        self._refresh()
 
     def _connected(self, s: State):
+        self.state = s
+        self.pending = None
         self.devices.set_selected(s.key)
-        self.title.setText(s.name)
-        self.batt.setText(f"Battery {s.battery}" if s.battery else "")
         self.aim.set_mouse_dpi(s.current_dpi)
         if s.profile is None:
-            self.statusBar().showMessage("This mouse has no onboard memory; only live DPI works.")
-            return
-        self.dpi.load(s)
-        self.buttons.load(s)
-        self.light.load(s)
-        self._set_editable(True)
-        self.save_btn.setEnabled(False)
-        msg = "Connected."
-        if s.backup:
-            msg += f" Original mouse settings backed up to {s.backup}"
-        self.statusBar().showMessage(msg)
+            self.statusBar().showMessage("This mouse has no onboard memory; Glide cannot change its settings.")
+        else:
+            self.dpi.load(s)
+            self.buttons.load(s)
+            self.light.load(s)
+            self._set_editable(True)
+            self.save_btn.setEnabled(False)
+            msg = "Connected."
+            if s.backup:
+                msg += f" Original mouse settings backed up to {s.backup}"
+            self.statusBar().showMessage(msg)
+        info = self._info(s.key)
+        if info is not None and (self._auto or self._open_after_load == s.key):
+            self._open_after_load = None
+            pages = device_pages(info, s)
+            self._open(("page", s.key, pages[0]) if pages else ("device", s.key))
+        else:
+            self._refresh()
 
     def _disconnected(self, reason: str):
-        self.title.setText("No mouse selected" if "found" not in reason else "No mouse")
-        self.batt.setText("")
+        gone = self.state.key if self.state else self.pending
+        self.state = None
+        self.pending = None
         self._set_editable(False)
         self.save_btn.setEnabled(False)
         self.statusBar().showMessage(reason + " Checking again every 5 s.")
+        if self.target[0] == "page" and self.target[1] == gone:
+            self._open(("device", gone))
+        else:
+            self._refresh()
 
     def _save(self):
         try:
             btns = self.buttons.values()
         except ValueError as e:
             QMessageBox.warning(self, APP, str(e))
-            self.nav.setCurrentRow(1)
+            self._open(("page", self.state.key, "Buttons"))
             return
         change = {**self.dpi.values(), "buttons": btns, "colours": self.light.values()}
         self.save_btn.setEnabled(False)
