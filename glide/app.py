@@ -863,6 +863,10 @@ class Window(QMainWindow):
         self.quit()
 
     def quit(self):
+        # QApplication.quit() below closes this window, and closeEvent calls quit() again: by then the worker thread
+        # has stopped, so the blocking shutdown call would wait for it forever and the process would never exit.
+        if self._quitting:
+            return
         self._quitting = True
         self.engine.stop()
         self.tray.hide()

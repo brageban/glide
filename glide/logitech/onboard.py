@@ -20,6 +20,7 @@ from .hidpp import ONBOARD_PROFILES, Device, HidppError
 
 DIRECTORY_SECTOR = 0x0000
 ROM_FLAG = 0x0100  # sectors 0x01xx are read-only factory profiles
+NEW_LAYOUT = (7, 8)  # profile formats with the PRO X 2 layout (see Profile)
 
 
 def crc_ccitt(data: bytes) -> int:
@@ -189,14 +190,15 @@ class Profile:
     name: str = ""
     fmt: int = 3
 
-    # Profile format 7 (PRO X 2, read from a dump 2026-12-14): DPI stage i = X u16 LE at 4 + 5i, Y u16 LE at 6 + 5i, one
-    # more byte; buttons from byte 48. Polling rate, default/shift stage and lighting are not decoded: left untouched.
+    # Profile formats 7 (PRO X 2, read from a dump 2026-12-14) and 8 (PRO X2 SUPERSTRIKE, 255-byte sectors, read
+    # 2026-12-18): DPI stage i = X u16 LE at 4 + 5i, Y u16 LE at 6 + 5i, one more byte; buttons from byte 48. Polling
+    # rate, default/shift stage and lighting are not decoded: left untouched.
     F7_DPI, F7_BUTTONS = 4, 48
 
     @classmethod
     def parse(cls, sector: int, raw: bytes, button_count: int, fmt: int = 3) -> "Profile":
         b = bytearray(raw)
-        if fmt == 7:
+        if fmt in NEW_LAYOUT:
             return cls(sector=sector, raw=b, dpis=[struct.unpack_from("<H", b, cls.F7_DPI + 5 * i)[0] for i in range(5)],
                        buttons=[Button(bytes(b[cls.F7_BUTTONS + 4 * i:cls.F7_BUTTONS + 4 + 4 * i])) for i in range(button_count)],
                        fmt=fmt)
@@ -210,7 +212,7 @@ class Profile:
 
     def to_bytes(self, sector_size: int) -> bytes:
         b = bytearray(self.raw)
-        if self.fmt == 7:  # only the decoded fields; everything else stays as read
+        if self.fmt in NEW_LAYOUT:  # only the decoded fields; everything else stays as read
             for i in range(5):
                 struct.pack_into("<HH", b, self.F7_DPI + 5 * i, self.dpis[i], self.dpis[i])
             for i, btn in enumerate(self.buttons):
@@ -232,11 +234,11 @@ class Profile:
         return bytes(self.raw[208 + 11 * zone:219 + 11 * zone])
 
     def set_led_static(self, zone: int, rgb: tuple[int, int, int]) -> None:
-        if self.fmt != 7:
+        if self.fmt not in NEW_LAYOUT:
             self.raw[208 + 11 * zone:219 + 11 * zone] = bytes([0x01, *rgb]).ljust(11, b"\0")
 
     def set_led_off(self, zone: int) -> None:
-        if self.fmt != 7:
+        if self.fmt not in NEW_LAYOUT:
             self.raw[208 + 11 * zone:219 + 11 * zone] = bytes(11)
 
     def led_rgb(self, zone: int) -> tuple[int, int, int] | None:
@@ -263,7 +265,10 @@ class Onboard:
         if sector == DIRECTORY_SECTOR:
             raise HidppError("sector 0 is the profile directory, not a profile")
         raw = read_sector(self.dev, sector, self.desc.sector_size)
-        if not crc_ok(raw):
+        # Format 8 factory (ROM) profiles carry no CRC: their last two bytes are 0xFFFF. ROM cannot be written, so it
+        # cannot be half-written either; a user sector still needs a valid CRC.
+        rom_without_crc = bool(sector & ROM_FLAG) and raw[-2:] == b"\xff\xff"
+        if not crc_ok(raw) and not rom_without_crc:
             raise HidppError(f"profile sector {sector:#06x} has a bad CRC")
         return Profile.parse(sector, raw, self.desc.button_count, self.desc.profile_format)
 

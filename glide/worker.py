@@ -69,6 +69,7 @@ class Worker(QObject):
         self.ob: onboard.Onboard | None = None
         self.state: State | None = None
         self.timer: QTimer | None = None
+        self.retry = False  # the selected device did not answer while loading: load it again on the next scan
 
     @Slot()
     def start(self):
@@ -107,7 +108,9 @@ class Worker(QObject):
                     self._probe(rx, slot)
         self.devices.emit([i for _d, i in self.found.values()])
 
-        if self.selected is None or self.selected not in self.found:
+        if self.retry and self.selected in self.found and self.state is None and self.found[self.selected][1].online:
+            self.select(self.selected)
+        elif self.selected is None or self.selected not in self.found:
             first = next((k for k, (_d, i) in self.found.items() if i.configurable and i.online), None)
             if first and self.selected is None:
                 self.select(first)
@@ -148,7 +151,7 @@ class Worker(QObject):
             b = d.battery()
             if b:
                 info.battery = b
-                if key == self.selected:
+                if key == self.selected and self.state:
                     self.battery.emit(b)
             return
         self.misses[key] = self.misses.get(key, 0) + 1
@@ -178,6 +181,7 @@ class Worker(QObject):
     def select(self, key: str):
         self.selected = key
         self.dev = self.ob = self.state = None
+        self.retry = False
         if key not in self.found:
             return
         d, info = self.found[key]
@@ -210,6 +214,7 @@ class Worker(QObject):
             n = len(s.profile.buttons) if s.profile else 0
             s.button_names = [names[i] if i < len(names) else f"Button {i + 1}" for i in range(n)]
         except hidpp.HidppError as e:
+            self.retry = True
             self.disconnected.emit(f"{info.name} did not answer ({e}). Retrying.")
             return
         except Exception as e:  # noqa: BLE001 - unknown profile layout etc.: show it instead of loading forever

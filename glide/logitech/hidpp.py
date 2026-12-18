@@ -72,10 +72,11 @@ class Receiver:
                     pass
 
     def _reads(self, timeout_ms: int):
-        """Yield pending reports from every handle (timeout 0 would block: cython-hidapi then calls hid_read)."""
+        """Yield pending reports from every handle. On Linux timeout 0 would block (cython-hidapi then calls hid_read),
+        so 1 ms is the least; on Windows (winhid) 0 only polls, and 1 ms would really wait ~15 ms (timer resolution)."""
         for h, size in ((self._long, 20), (self._short, 7)):
             if h:
-                r = h.read(size, max(1, timeout_ms))
+                r = h.read(size, timeout_ms if sys.platform == "win32" else max(1, timeout_ms))
                 if r:
                     yield r
 
@@ -84,7 +85,7 @@ class Receiver:
         msg = bytes([LONG, dev, feat_idx, (fn << 4) | SW_ID]) + params
         msg = msg.ljust(20, b"\0")[:20]
         with self._lock:
-            while any(True for _ in self._reads(1)):  # drop stale reports
+            while any(True for _ in self._reads(0)):  # drop stale reports
                 pass
             self._long.write(msg)
             deadline = time.monotonic() + timeout_s
