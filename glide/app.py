@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath,
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-                               QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QSlider, QSpinBox,
+                               QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox,
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
 from . import macros
@@ -25,7 +25,7 @@ APP = "Glide"
 STYLE = """
 * { font-family: 'Segoe UI'; font-size: 10pt; color: #e6e6e6; }
 QMainWindow, QWidget#root { background: #1b1c1f; }
-QListWidget#nav { background: #141518; border: none; padding-top: 8px; }
+QListWidget#nav { background: #141518; border: none; border-radius: 0; padding: 8px 0 0 0; }
 QListWidget#nav::item { padding: 10px 18px; border-radius: 6px; margin: 2px 8px; }
 QListWidget#nav::item:selected { background: #2b5cff; color: white; }
 QListWidget#nav::item:hover:!selected { background: #24262b; }
@@ -40,10 +40,20 @@ QPushButton#primary:disabled { background: #2c2e34; color: #6d7078; }
 QSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
     padding: 4px 6px; selection-background-color: #2b5cff; }
 QComboBox QAbstractItemView { background: #17181b; selection-background-color: #2b5cff; }
+QListWidget { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px; padding: 4px; outline: none; }
+QListWidget::item { padding: 5px 6px; border-radius: 4px; }
+QListWidget::item:selected { background: #2b5cff; color: white; }
+QListWidget::item:hover:!selected { background: #24262b; }
 QSlider::groove:horizontal { height: 4px; background: #3a3d44; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #2b5cff; border-radius: 2px; }
 QSlider::handle:horizontal { background: white; width: 14px; margin: -6px 0; border-radius: 7px; }
 QStatusBar { background: #141518; color: #9a9ca3; }
+QScrollArea#page, QWidget#pageBody { background: transparent; border: none; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #3a3d44; border-radius: 5px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #4a4d55; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical, QScrollBar::add-page:vertical,
+    QScrollBar::sub-page:vertical { background: none; height: 0; }
 QRadioButton::indicator, QCheckBox::indicator { width: 14px; height: 14px; border: 2px solid #5a5d66; background: #17181b; }
 QRadioButton::indicator { border-radius: 9px; }
 QCheckBox::indicator { border-radius: 4px; }
@@ -742,7 +752,13 @@ class Window(QMainWindow):
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
         self.stack = QStackedWidget()
         for p in (self.devices, self.dpi, self.buttons, self.light, self.macros):
-            self.stack.addWidget(p)
+            # scroll instead of squeezing: in a short window Qt would shrink rows below their buttons' height
+            p.setObjectName("pageBody")
+            sc = QScrollArea(objectName="page", widgetResizable=True, frameShape=QFrame.NoFrame,
+                             horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
+            sc.setWidget(p)
+            sc.viewport().setAutoFillBackground(False)
+            self.stack.addWidget(sc)
         main.addWidget(self.stack, 1)
         outer.addLayout(main, 1)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
