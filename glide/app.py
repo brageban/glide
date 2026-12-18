@@ -10,14 +10,16 @@ from pathlib import Path
 from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFrame,
+                               QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox,
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
-from . import macros
+from . import aim, macros
 from .platform import devices as sysdevices, system
-from .logitech.onboard import Button, parse_key_combo, key_label
+from .platform.rawcount import AVAILABLE as RAW_OK, HOTKEYS, RawCounter
+from .logitech.onboard import NEW_LAYOUT, Button, parse_key_combo, key_label
 from .worker import State, start_worker
 
 APP = "Glide"
@@ -37,7 +39,7 @@ QPushButton { background: #2c2e34; border: 1px solid #3a3d44; border-radius: 6px
 QPushButton:hover { background: #34373e; }
 QPushButton#primary { background: #2b5cff; border: none; color: white; font-weight: 600; }
 QPushButton#primary:disabled { background: #2c2e34; color: #6d7078; }
-QSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
+QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
     padding: 4px 6px; selection-background-color: #2b5cff; }
 QComboBox QAbstractItemView { background: #17181b; selection-background-color: #2b5cff; }
 QListWidget { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px; padding: 4px; outline: none; }
@@ -130,7 +132,8 @@ class DpiPage(QWidget):
         self.group = QButtonGroup(self)
         self.spins: list[QSpinBox] = []
         self.sliders: list[QSlider] = []
-        self.grid.addWidget(label("Default", "muted"), 0, 0)
+        self.def_head = label("Default", "muted")
+        self.grid.addWidget(self.def_head, 0, 0)
         self.grid.addWidget(label("Stage", "muted"), 0, 1)
         self.grid.addWidget(label("DPI", "muted"), 0, 2)
         for i in range(5):
@@ -150,10 +153,8 @@ class DpiPage(QWidget):
         self.group.idToggled.connect(lambda i, on: on and self._edited(i))
         self.grid.setColumnStretch(3, 1)
         self.live = label("", "muted")
-        v.addWidget(card(label("DPI stages", "h2"),
-                         label("The DPI button cycles through these. Changes apply to the mouse as you edit; "
-                               "Save to mouse keeps them after power-off.", "muted"),
-                         self.grid, self.live))
+        self.about = label("", "muted")
+        v.addWidget(card(label("DPI stages", "h2"), self.about, self.grid, self.live))
 
         row = QHBoxLayout()
         self.shift = QComboBox()
@@ -167,10 +168,13 @@ class DpiPage(QWidget):
         row.addWidget(QLabel("Polling rate"))
         row.addWidget(self.rate)
         row.addStretch()
-        v.addWidget(card(label("More", "h2"), row))
+        self.more_note = label("", "muted")
+        self.more = card(label("More", "h2"), self.more_note, row)
+        v.addWidget(self.more)
         v.addStretch()
         self.step = 50
         self._loading = False
+        self._live_ok = False
 
     def _snap(self, val: int) -> int:
         return round(val / self.step) * self.step
@@ -180,9 +184,20 @@ class DpiPage(QWidget):
             return
         self.changed.emit()
         d = self.group.checkedId()
-        if d >= 0:
+        if d >= 0 and self._live_ok:
             self.try_dpi.emit(self.spins[d].value())
             self.live.setText(f"Mouse now at {self.spins[d].value()} DPI (stage {d + 1}).")
+        elif not self._live_ok:
+            self.live.setText("Changed here only: Save to mouse to apply.")
+
+    def show_current(self, s: State):
+        """Line under the stages: what the mouse is at now, and how edits reach it."""
+        if s.live_dpi:
+            self.live.setText(f"Mouse now at {s.current_dpi} DPI.")
+        elif s.current_dpi:
+            self.live.setText(f"Mouse now at {s.current_dpi} DPI. Changes apply when you Save to mouse.")
+        else:
+            self.live.setText("No live DPI on this mouse: Save to mouse to apply.")
 
     def load(self, s: State):
         self._loading = True
@@ -196,14 +211,39 @@ class DpiPage(QWidget):
         p = s.profile
         for i in range(5):
             self.spins[i].setValue(p.dpis[i] if p.dpis[i] else lo)
-        self.group.button(min(p.dpi_default_index, 4)).setChecked(True)
+        self._live_ok = bool(s.live_dpi)
+        # Profile formats 7/8 (PRO X 2, PRO X2): which byte picks the starting stage is not known, and a reload keeps
+        # the stage in use. Show the stage in use instead of a choice that would do nothing.
+        fixed = p.fmt in NEW_LAYOUT
+        self.def_head.setText("In use" if fixed else "Default")
+        for b in self.group.buttons():
+            b.setEnabled(not fixed)
+        if fixed:
+            use = next((i for i in range(5) if p.dpis[i] == s.current_dpi), -1)
+            self.group.setExclusive(False)
+            for b in self.group.buttons():
+                b.setChecked(False)
+            self.group.setExclusive(True)
+            if use >= 0:
+                self.group.button(use).setChecked(True)
+        else:
+            self.group.button(min(p.dpi_default_index, 4)).setChecked(True)
+        self.about.setText(
+            "Stage values are stored in the mouse; it switches to a new value as soon as you Save to mouse. "
+            "Glide can't change which stage this mouse uses yet: put the DPI you want in the stage marked In use."
+            if fixed else
+            "The DPI button cycles through these. Changes apply to the mouse as you edit; Save to mouse keeps them "
+            "after power-off." if s.live_dpi else
+            "The DPI button cycles through these. Save to mouse to apply and keep them.")
+        self.more.setEnabled(not fixed)
+        self.more_note.setText("Not readable on this mouse yet: left as they are." if fixed else "")
+        self.more_note.setVisible(fixed)
         self.shift.setCurrentIndex(min(p.dpi_shift_index, 4))
         self.rate.clear()
         for ms in s.report_rates or [1, 2, 4, 8]:
             self.rate.addItem(f"{1000 // ms} Hz", ms)
         self.rate.setCurrentIndex(max(0, self.rate.findData(p.report_rate_ms)))
-        self.live.setText(f"Mouse now at {s.live_dpi} DPI." if s.live_dpi
-                          else "No live DPI preview on this mouse: Save to mouse to apply.")
+        self.show_current(s)
         self._loading = False
 
     def values(self) -> dict:
@@ -217,8 +257,9 @@ class MouseDiagram(QWidget):
     pressed = Signal(int)  # lit button index, -1 when cleared
     QT_MASK = {Qt.LeftButton: 1, Qt.RightButton: 2, Qt.MiddleButton: 4, Qt.BackButton: 8, Qt.ForwardButton: 16}
     BODY = QRectF(44, 14, 112, 236)
+    # by button index; the front of the mouse is at the top, so side back (4) sits below side front (5)
     REGIONS = [QRectF(44, 14, 56, 100), QRectF(100, 14, 56, 100), QRectF(92, 36, 16, 40),
-               QRectF(28, 128, 16, 40), QRectF(28, 174, 16, 40)]  # by button index
+               QRectF(28, 174, 16, 40), QRectF(28, 128, 16, 40)]
     SIDE = (3, 4)
 
     def __init__(self):
@@ -488,6 +529,245 @@ class LightingPage(QWidget):
         return out
 
 
+class AimPage(QWidget):
+    """True in-game sensitivity: cm/360 from game, sensitivity, DPI and screen, and a measured 360 to check it."""
+
+    def __init__(self):
+        super().__init__()
+        self.settings = aim.load()
+        self._mouse_dpi = 0
+        self._loading = True
+        v = QVBoxLayout(self)
+        v.setSpacing(14)
+        v.addWidget(label("Aim", "h1"))
+
+        # --- setup -------------------------------------------------------------------
+        self.game = QComboBox()
+        self.game.addItems([g.name for g in aim.GAMES] + [aim.CUSTOM])
+        self.sens = QDoubleSpinBox(decimals=4, minimum=0.0001, maximum=10000, singleStep=0.1, keyboardTracking=False)
+        self.dpi = QSpinBox(minimum=50, maximum=50000, singleStep=50, keyboardTracking=False)
+        self.dpi_note = label("", "muted")
+        self.res_w = QSpinBox(minimum=320, maximum=15360, keyboardTracking=False)
+        self.res_h = QSpinBox(minimum=200, maximum=8640, keyboardTracking=False)
+        self.fov = QDoubleSpinBox(decimals=2, minimum=1, maximum=179, keyboardTracking=False)
+        self.fov_note = label("", "muted")
+        self.yaw = QDoubleSpinBox(decimals=6, minimum=0.000001, maximum=100, singleStep=0.001, keyboardTracking=False)
+        self.yaw_note = label("", "muted")
+        for w in (self.sens, self.dpi, self.res_w, self.res_h, self.fov, self.yaw):
+            w.setButtonSymbols(QSpinBox.NoButtons)
+            w.setFixedWidth(110)
+        self.game.setFixedWidth(330)
+        self.sens_note = label("As typed in the game's settings", "muted")
+        g = QGridLayout()
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(8)
+        res = QHBoxLayout()
+        res.setSpacing(6)
+        res.addWidget(self.res_w)
+        res.addWidget(QLabel("x"))
+        res.addWidget(self.res_h)
+        res.addStretch()
+        rows = [("Game", self.game, None), ("Sensitivity", self.sens, self.sens_note),
+                ("Mouse DPI", self.dpi, self.dpi_note), ("Resolution", res, None),
+                ("FOV", self.fov, self.fov_note), ("Yaw", self.yaw, self.yaw_note)]
+        for r, (name, w, note) in enumerate(rows):
+            g.addWidget(QLabel(name), r, 0)
+            if isinstance(w, QHBoxLayout):
+                g.addLayout(w, r, 1, 1, 2)
+            elif w is self.game:
+                g.addWidget(w, r, 1, 1, 2)
+            else:
+                g.addWidget(w, r, 1)
+            if note:
+                g.addWidget(note, r, 2)
+        g.setColumnStretch(2, 1)
+
+        # --- result ------------------------------------------------------------------
+        self.big = QLabel(objectName="h1")
+        self.details = label("", "muted")
+        self.pixels = label("")
+        v.addWidget(card(label("True sensitivity", "h2"), self.big, self.details, self.pixels))
+        v.addWidget(card(label("Your setup", "h2"), g))
+
+        # --- measure -----------------------------------------------------------------
+        self.turns = QSpinBox(minimum=1, maximum=20, value=3)
+        self.turns.setButtonSymbols(QSpinBox.NoButtons)
+        self.turns.setFixedWidth(60)
+        self.key = QComboBox()
+        self.key.addItems(list(HOTKEYS))
+        self.arm_btn = QPushButton("Start measuring", objectName="primary")
+        self.arm_btn.clicked.connect(self._arm_clicked)
+        self.measure_status = label("", "muted")
+        self.measure_result = label("")
+        mrow = QHBoxLayout()
+        mrow.addWidget(QLabel("Full turns"))
+        mrow.addWidget(self.turns)
+        mrow.addSpacing(20)
+        mrow.addWidget(QLabel("Hotkey"))
+        mrow.addWidget(self.key)
+        mrow.addSpacing(20)
+        mrow.addWidget(self.arm_btn)
+        mrow.addStretch()
+        how = ("Checks the real number in the game itself (mouse acceleration, a wrong setting or a different formula "
+               "would show up here). Start measuring, go into the game, put the crosshair on a sharp vertical edge, "
+               "press the hotkey, turn right the number of full turns until the edge is exactly back, press the hotkey "
+               "again. More turns = more accurate.")
+        self.measure_card = card(label("Measure a 360 in the game", "h2"), label(how, "muted"), mrow,
+                                 self.measure_status, self.measure_result)
+        v.addWidget(self.measure_card)
+        v.addStretch()
+
+        self.counter = RawCounter() if RAW_OK else None
+        if self.counter:
+            self.counter.hotkey.connect(self._hotkey)
+        else:
+            self.arm_btn.setEnabled(False)
+            self.measure_status.setText("Measuring needs Windows for now; the numbers above work everywhere.")
+        self._tick = QTimer(self, interval=100)
+        self._tick.timeout.connect(self._show_count)
+
+        screen = QApplication.primaryScreen()
+        size = screen.size() * screen.devicePixelRatio() if screen else QSize(1920, 1080)
+        self.res_w.setValue(int(self.settings.get("width") or size.width()))
+        self.res_h.setValue(int(self.settings.get("height") or size.height()))
+        self.dpi.setValue(int(self.settings.get("dpi") or 800))
+        last = self.settings.get("game")
+        if last and self.game.findText(last) >= 0:
+            self.game.setCurrentIndex(self.game.findText(last))
+        self.game.currentIndexChanged.connect(self._game_changed)
+        for w in (self.sens, self.fov, self.yaw, self.dpi, self.res_w, self.res_h):
+            w.valueChanged.connect(self._edited)
+        self._game_changed()
+        self._loading = False
+        self._update()
+
+    # --- inputs ----------------------------------------------------------------------
+    def _current(self) -> aim.Game | None:
+        return next((g for g in aim.GAMES if g.name == self.game.currentText()), None)
+
+    def _game_changed(self):
+        self._loading = True
+        g = self._current()
+        saved = self.settings.setdefault("games", {}).get(self.game.currentText(), {})
+        self.sens.setValue(saved.get("sens", g.sens_default if g else 1.0))
+        self.fov.setValue(saved.get("fov", g.fov if g else 103.0))
+        self.fov_note.setText("Horizontal degrees on a 16:9 screen. " + (g.fov_note if g else ""))
+        custom = g is None
+        self.yaw.setValue(g.yaw if g else self.settings.get("custom_yaw", 0.022))
+        self.yaw.setEnabled(custom)
+        self.yaw_note.setText("Degrees per mouse count at sensitivity 1" +
+                              (": measure a 360 below to find it" if custom else ", fixed for this game"))
+        self.measure_result.setText(saved.get("measured", ""))
+        self._loading = False
+        self._edited()
+
+    def _edited(self):
+        if self._loading:
+            return
+        name = self.game.currentText()
+        entry = self.settings.setdefault("games", {}).setdefault(name, {})
+        entry.update(sens=self.sens.value(), fov=self.fov.value())
+        self.settings.update(game=name, width=self.res_w.value(), height=self.res_h.value(), dpi=self.dpi.value())
+        if self._current() is None:
+            self.settings["custom_yaw"] = self.yaw.value()
+        aim.save(self.settings)
+        self.dpi_note.setText("" if not self._mouse_dpi else
+                              "From the mouse" if self.dpi.value() == self._mouse_dpi else
+                              f"Mouse is at {self._mouse_dpi}: changed here only")
+        self._update()
+
+    def set_mouse_dpi(self, dpi: int):
+        """The configured mouse's current DPI (0 if unknown): used unless the user typed another one."""
+        if dpi and dpi != self._mouse_dpi:
+            self._mouse_dpi = dpi
+            self.dpi.setValue(dpi)  # -> _edited
+            self._edited()
+
+    # --- result ----------------------------------------------------------------------
+    def _update(self):
+        yaw, sens, dpi = self.yaw.value(), self.sens.value(), self.dpi.value()
+        w, h = self.res_w.value(), self.res_h.value()
+        counts = aim.counts_per_360(yaw, sens)
+        cm = aim.cm_per_360(counts, dpi)
+        self.big.setText(f"{cm:.1f} cm / 360°")
+        hfov = aim.hfov_for_screen(self.fov.value(), w, h)
+        self.details.setText(
+            f"{cm / aim.CM_PER_INCH:.2f} in / 360°  ·  {counts:,.0f} counts / 360°  ·  {yaw * sens:.5f}° per count  ·  "
+            f"eDPI {sens * dpi:,.0f}  ·  {hfov:.1f}° horizontal FOV at {w}x{h}")
+        cpp = aim.counts_per_pixel(yaw, sens, hfov, w)
+        if cpp >= 1:
+            self.pixels.setText(f"{cpp:.2f} counts per pixel at the screen centre: every pixel can be reached.")
+            self.pixels.setStyleSheet("")
+        else:
+            self.pixels.setText(f"{cpp:.2f} counts per pixel at the screen centre: each count jumps "
+                                f"{1 / cpp:.1f} pixels (pixel skipping). For the same cm/360, raise the DPI and lower "
+                                f"the in-game sensitivity by the same factor.")
+            self.pixels.setStyleSheet("color: #f0b357;")
+
+    # --- measuring -------------------------------------------------------------------
+    def _arm_clicked(self):
+        if self.counter.counting or self.arm_btn.text() == "Cancel":
+            self.counter.disarm()
+            self._tick.stop()
+            self.arm_btn.setText("Start measuring")
+            self.measure_status.setText("Cancelled.")
+            return
+        key = self.key.currentText()
+        if not self.counter.arm(key):
+            self.measure_status.setText(f"{key} is taken by another program: pick another hotkey.")
+            return
+        self.arm_btn.setText("Cancel")
+        self.measure_status.setText(f"Ready. In the game: crosshair on an edge, press {key}, turn right "
+                                    f"{self.turns.value()} full turn(s), press {key}.")
+
+    def _hotkey(self):
+        key = self.key.currentText()
+        if not self.counter.counting:
+            self.counter.start()
+            self._tick.start()
+            self.measure_status.setText(f"Counting… turn right {self.turns.value()} full turn(s), then press {key}.")
+            return
+        self.counter.stop()
+        self._tick.stop()
+        self.counter.disarm()
+        self.arm_btn.setText("Start measuring")
+        self._finish(abs(self.counter.counts))
+
+    def _show_count(self):
+        n = abs(self.counter.counts)
+        self.measure_status.setText(f"Counting… {n:,} counts = {aim.cm_per_360(n, self.dpi.value()):.1f} cm so far. "
+                                    f"Press {self.key.currentText()} when the edge is back.")
+
+    def _finish(self, counts: int):
+        turns = self.turns.value()
+        if counts < 10:
+            self.measure_status.setText("No movement counted: try again (the game must be focused, mouse moved).")
+            return
+        per = counts / turns
+        cm = aim.cm_per_360(per, self.dpi.value())
+        sens = self.sens.value()
+        text = f"Measured: {cm:.1f} cm / 360° ({per:,.0f} counts per turn at {self.dpi.value()} DPI)."
+        expected = aim.counts_per_360(self.yaw.value(), sens)
+        if self._current() is None:
+            yaw = 360 / (per * sens)
+            self.yaw.setValue(yaw)  # -> saved as custom_yaw
+            text += f" This game's yaw: {yaw:.6f}° per count at sensitivity 1 (now used above)."
+        elif expected:
+            diff = (per - expected) / expected * 100
+            text += (f" The formula says {aim.cm_per_360(expected, self.dpi.value()):.1f} cm: "
+                     + ("a match (within the accuracy of turning by hand)." if abs(diff) <= 2 else
+                        f"{diff:+.1f}% off. Check the in-game sensitivity, Windows 'Enhance pointer precision' "
+                        f"(if the game uses it) and that you turned exactly {turns} time(s)."))
+        self.measure_status.setText("Done.")
+        self.measure_result.setText(text)
+        self.settings["games"].setdefault(self.game.currentText(), {})["measured"] = text
+        aim.save(self.settings)
+
+    def shutdown(self):
+        if self.counter:
+            self.counter.disarm()
+
+
 class MacrosPage(QWidget):
     macros_changed = Signal(dict)
 
@@ -731,7 +1011,7 @@ class Window(QMainWindow):
         outer.setSpacing(0)
 
         self.nav = QListWidget(objectName="nav", fixedWidth=190, focusPolicy=Qt.NoFocus)
-        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros"):
+        for t in ("Devices", "Sensitivity", "Buttons", "Lighting", "Macros", "Aim"):
             self.nav.addItem(t)
         outer.addWidget(self.nav)
 
@@ -750,8 +1030,9 @@ class Window(QMainWindow):
 
         self.devices = DevicesPage()
         self.dpi, self.buttons, self.light, self.macros = DpiPage(), ButtonsPage(), LightingPage(), MacrosPage()
+        self.aim = AimPage()
         self.stack = QStackedWidget()
-        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros):
+        for p in (self.devices, self.dpi, self.buttons, self.light, self.macros, self.aim):
             # scroll instead of squeezing: in a short window Qt would shrink rows below their buttons' height
             p.setObjectName("pageBody")
             sc = QScrollArea(objectName="page", widgetResizable=True, frameShape=QFrame.NoFrame,
@@ -781,7 +1062,8 @@ class Window(QMainWindow):
         self.worker.disconnected.connect(self._disconnected)
         self.worker.status.connect(lambda m: self.statusBar().showMessage(m))
         self.worker.battery.connect(lambda b: self.batt.setText(f"Battery {b}"))
-        self.worker.saved.connect(lambda _s: self.save_btn.setEnabled(False))
+        self.worker.saved.connect(lambda s: (self.save_btn.setEnabled(False), self.dpi.show_current(s),
+                                             self.aim.set_mouse_dpi(s.current_dpi)))
         self.request_save.connect(self.worker.save)
         self.request_dpi.connect(self.worker.live_dpi)
         self.request_select.connect(self.worker.select)
@@ -840,6 +1122,7 @@ class Window(QMainWindow):
         self.devices.set_selected(s.key)
         self.title.setText(s.name)
         self.batt.setText(f"Battery {s.battery}" if s.battery else "")
+        self.aim.set_mouse_dpi(s.current_dpi)
         if s.profile is None:
             self.statusBar().showMessage("This mouse has no onboard memory; only live DPI works.")
             return
@@ -891,6 +1174,7 @@ class Window(QMainWindow):
             return
         self._quitting = True
         self.engine.stop()
+        self.aim.shutdown()
         self.tray.hide()
         QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
         self.thread.quit()

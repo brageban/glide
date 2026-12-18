@@ -36,6 +36,7 @@ BATTERY_STATUS = 0x1000
 BATTERY_VOLTAGE = 0x1001
 UNIFIED_BATTERY = 0x1004
 ADJUSTABLE_DPI = 0x2201
+EXTENDED_DPI = 0x2202
 REPORT_RATE = 0x8060
 COLOR_LED_EFFECTS = 0x8070
 RGB_EFFECTS = 0x8071
@@ -201,10 +202,11 @@ class Device:
 
     def capabilities(self) -> list[str]:
         caps = []
-        for fid, label in ((ADJUSTABLE_DPI, "DPI"), (REPORT_RATE, "polling rate"), (ONBOARD_PROFILES, "onboard memory"),
-                           (COLOR_LED_EFFECTS, "lighting"), (RGB_EFFECTS, "RGB"), (REPROG_CONTROLS_V4, "button diversion")):
+        for fid, label in ((ADJUSTABLE_DPI, "DPI"), (EXTENDED_DPI, "DPI"), (REPORT_RATE, "polling rate"),
+                           (ONBOARD_PROFILES, "onboard memory"), (COLOR_LED_EFFECTS, "lighting"), (RGB_EFFECTS, "RGB"),
+                           (REPROG_CONTROLS_V4, "button diversion")):
             try:
-                if self.has(fid):
+                if label not in caps and self.has(fid):
                     caps.append(label)
             except HidppError:
                 pass
@@ -237,6 +239,27 @@ class Device:
                 values.append(w)
                 i += 1
         return sorted(set(values))
+
+    # --- extended DPI (0x2202, e.g. PRO X2): read only here. Setting it (fn 6) answers error 5 in onboard mode; the
+    # mouse applies a saved profile's DPI as soon as the sector is written instead (checked on the PRO X2 2026-12-18).
+    def ext_dpi(self, sensor: int = 0) -> int:
+        """Current DPI (X) from 0x2202 fn 5: sensor, dpi X, default X, dpi Y, default Y, lift-off."""
+        return int.from_bytes(self.call(EXTENDED_DPI, 5, bytes([sensor]))[1:3], "big")
+
+    def ext_dpi_range(self, sensor: int = 0) -> tuple[int, int, int]:
+        """(min, max, smallest step) from 0x2202 fn 2: pages of 13 bytes after (sensor, direction, page); words are
+        values, or 0xE0nn = 'step nn up to the next value', ended by 0."""
+        raw = b""
+        for page in range(8):
+            r = self.call(EXTENDED_DPI, 2, bytes([sensor, 0, page]))
+            raw += r[3:16]
+            words = [int.from_bytes(raw[i:i + 2], "big") for i in range(0, len(raw) - 1, 2)]
+            if 0 in words:
+                break
+        words = words[:words.index(0)] if 0 in words else words
+        values = [w for w in words if w >> 13 != 0b111]
+        steps = [w & 0x1FFF for w in words if w >> 13 == 0b111]
+        return min(values), max(values), max(50, min(steps, default=50))
 
     def get_dpi(self, sensor: int = 0) -> int:
         r = self.call(ADJUSTABLE_DPI, 2, bytes([sensor]))

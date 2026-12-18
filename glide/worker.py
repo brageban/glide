@@ -16,6 +16,7 @@ BUTTON_NAMES = {  # by device name; other mice fall back to "Button n"
     "G Pro Wireless": ["Left click", "Right click", "Middle (wheel)", "Left side, back", "Left side, front",
                        "DPI (bottom)", "Right side, back", "Right side, front"],
     "PRO X 2": ["Left click", "Right click", "Middle (wheel)", "Side, back", "Side, front"],  # order from the dump 2026-12-14
+    "PRO X2": ["Left click", "Right click", "Middle (wheel)", "Side, back", "Side, front"],  # SUPERSTRIKE: same order
 }
 SCAN_MS = 5000
 MISSES_BEFORE_OFFLINE = 3  # one missed ping is usually a sleeping mouse
@@ -42,7 +43,8 @@ class State:
     key: str = ""
     name: str = ""
     battery: str | None = None
-    live_dpi: int = 0
+    live_dpi: int = 0        # set when DPI can be changed live (0x2201); 0 = only by saving the profile
+    current_dpi: int = 0     # what the mouse is at now (0x2201, or read-only 0x2202), 0 if unknown
     dpi_range: tuple[int, int, int] = (100, 25600, 50)  # min, max, step
     report_rates: list[int] = field(default_factory=list)
     zones: int = 0
@@ -198,6 +200,10 @@ class Worker(QObject):
                 values = d.dpi_list()
                 step = min((b - a for a, b in zip(values, values[1:])), default=50)
                 s.dpi_range = (values[0], values[-1], step)
+                s.current_dpi = s.live_dpi
+            elif d.has(hidpp.EXTENDED_DPI):
+                s.current_dpi = d.ext_dpi()
+                s.dpi_range = d.ext_dpi_range()
             s.report_rates = d.report_rates() if d.has(hidpp.REPORT_RATE) else []
             s.zones = d.zone_count() if d.has(hidpp.COLOR_LED_EFFECTS) else 0
             if d.has(hidpp.ONBOARD_PROFILES):
@@ -246,7 +252,9 @@ class Worker(QObject):
             # live: the mouse only reloads the stored profile at power-on, so push the values now as well
             if self.state.live_dpi:  # no 0x2201 on e.g. the PRO X 2: the saved profile is all there is
                 self.dev.set_dpi(p.dpis[p.dpi_default_index])
-                self.state.live_dpi = p.dpis[p.dpi_default_index]
+                self.state.live_dpi = self.state.current_dpi = p.dpis[p.dpi_default_index]
+            elif self.dev.has(hidpp.EXTENDED_DPI):  # the mouse applies the written profile itself: read the result
+                self.state.current_dpi = self.dev.ext_dpi()
             try:
                 self.dev.set_report_rate(p.report_rate_ms)
             except hidpp.HidppError:
