@@ -19,6 +19,7 @@ BUTTON_NAMES = {  # by device name; other mice fall back to "Button n"
     "PRO X2": ["Left click", "Right click", "Middle (wheel)", "Side, back", "Side, front"],  # SUPERSTRIKE: same order
 }
 SCAN_MS = 5000
+EMPTY_SLOT_SCANS = 12  # receivers announce a mouse that links (0x41); empty slots are asked only every 12 scans (1 min)
 MISSES_BEFORE_OFFLINE = 3  # one missed ping is usually a sleeping mouse
 
 
@@ -72,6 +73,7 @@ class Worker(QObject):
         self.state: State | None = None
         self.timer: QTimer | None = None
         self.retry = False  # the selected device did not answer while loading: load it again on the next scan
+        self.scans = 0
 
     @Slot()
     def start(self):
@@ -93,20 +95,29 @@ class Worker(QObject):
                 self.receivers.pop(p).close()
                 for k in [k for k, (d, _i) in self.found.items() if d.rx.path == p]:
                     self._lost(k, "Receiver unplugged.")
+        new = set()
         for e in paths.values():                            # new receivers
             if e["long"] not in self.receivers:
                 try:
                     self.receivers[e["long"]] = hidpp.Receiver(e["long"], e.get("short"), e["name"], e["pid"])
+                    new.add(e["long"])
                 except OSError:
                     pass
 
-        for rx in self.receivers.values():
-            slots = range(1, 7) if rx.is_receiver else [0xFF]
-            for slot in slots:
+        self.scans += 1
+        fallback = self.scans % EMPTY_SLOT_SCANS == 0
+        for path, rx in self.receivers.items():
+            if not rx.is_receiver:
+                slots_to_probe = {0xFF}
+            elif path in new or fallback:
+                slots_to_probe = set(range(1, 7))
+            else:  # only slots the receiver said something linked in (a mouse switched on, woke up or was paired)
+                slots_to_probe = {slot for slot, linked in rx.poll_events() if linked}
+            for slot in range(1, 7) if rx.is_receiver else [0xFF]:
                 key = self._key_for(rx, slot)
                 if key and key in self.found:
                     self._check(key)
-                else:
+                elif slot in slots_to_probe:
                     self._probe(rx, slot)
         self.devices.emit([i for _d, i in self.found.values()])
 

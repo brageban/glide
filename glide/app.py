@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import astuple
 from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
@@ -884,6 +885,7 @@ class DevicesPage(QWidget):
         v.addStretch()
         self.selected: str | None = None
         self._last: list = []
+        self._shown = None  # what the cards show now: rebuild only when this changes
 
     def set_selected(self, key: str | None):
         self.selected = key
@@ -928,6 +930,12 @@ class DevicesPage(QWidget):
 
     def show_devices(self, infos: list):
         self._last = infos
+        system_devices = sysdevices.list_devices()
+        # copies: the worker updates DeviceInfo objects in place, so comparing the objects themselves never differs
+        shown = (self.selected, [astuple(i) for i in infos], system_devices)
+        if shown == self._shown:
+            return  # the scan every 5 s found nothing new: keep the cards (no flicker, no work)
+        self._shown = shown
         while self.list.count():
             w = self.list.takeAt(0).widget()
             if w:
@@ -936,7 +944,7 @@ class DevicesPage(QWidget):
         for i in infos:
             groups.setdefault(device_type(i.kind), []).append(self._logitech_card(i))
         names = [i.name.lower() for i in infos]
-        for group, items in sysdevices.list_devices().items():
+        for group, items in system_devices.items():
             for name, detail in items:
                 if group in ("Mouse", "Keyboard") and any(n in name.lower() for n in names):
                     continue  # the Logitech card already covers it

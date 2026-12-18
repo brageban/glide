@@ -21,6 +21,7 @@ else:
 
 LOGI_VID = 0x046D
 SHORT, LONG = 0x10, 0x11
+DEVICE_CONNECTION = 0x41  # HID++ 1.0 notification from a receiver: a paired device linked or unlinked
 SW_ID = 0x0A  # our software id (1..15), lets us tell our replies from device events
 
 # Feature IDs (HID++ 2.0)
@@ -59,6 +60,7 @@ class Receiver:
             self._short = hid.device()
             self._short.open_path(path_short)
         self._lock = threading.Lock()
+        self.events: list[tuple[int, bool]] = []  # (slot, linked) from HID++ 1.0 connection notifications
 
     @property
     def is_receiver(self) -> bool:
@@ -79,7 +81,19 @@ class Receiver:
             if h:
                 r = h.read(size, timeout_ms if sys.platform == "win32" else max(1, timeout_ms))
                 if r:
+                    # 0x41: a device linked or lost its link (bit 6 of byte 4 set = no link), e.g. a mouse switched
+                    # on. Kept here so draining stale reports does not throw it away.
+                    if r[0] == SHORT and len(r) >= 5 and r[2] == DEVICE_CONNECTION and 1 <= r[1] <= 6:
+                        self.events.append((r[1], not r[4] & 0x40))
                     yield r
+
+    def poll_events(self) -> list[tuple[int, bool]]:
+        """Read what the receiver sent since the last call (without waiting); return its connection events."""
+        with self._lock:
+            while any(True for _ in self._reads(0)):
+                pass
+            events, self.events = self.events, []
+        return events
 
     def request(self, dev: int, feat_idx: int, fn: int, params: bytes = b"", timeout_s: float = 1.0) -> bytes:
         """Send one feature call, return the 16 parameter bytes of the reply."""
