@@ -88,10 +88,9 @@ FUNCTION_ACTIONS = [
     ("Volume up", lambda: Button.consumer(0xE9)), ("Volume down", lambda: Button.consumer(0xEA)),
     ("Mute", lambda: Button.consumer(0xE2)), ("Play/Pause", lambda: Button.consumer(0xCD)),
     ("Next track", lambda: Button.consumer(0xB5)), ("Previous track", lambda: Button.consumer(0xB6)),
-    ("Disabled", lambda: Button.disabled()),
 ]
 FACTORIES = dict(MOUSE_ACTIONS + FUNCTION_ACTIONS)
-CATEGORIES = ["Button", "Function", "Key combo", "Macro"]
+CATEGORIES = ["Button", "Function", "Key combo", "Macro", "Nothing"]  # Nothing: the button is disabled
 
 
 def card(*widgets_or_layouts) -> QFrame:
@@ -363,7 +362,7 @@ class ButtonsPage(QWidget):
             mouse.addItems([a[0] for a in MOUSE_ACTIONS])
             func = QComboBox()
             func.addItems([a[0] for a in FUNCTION_ACTIONS])
-            key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S")
+            key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S (empty: does nothing)")
             mc = QComboBox()
             self.grid.addWidget(QLabel(f"{i + 1}. {name}"), i, 0)
             self.grid.addWidget(cat, i, 1)
@@ -404,7 +403,9 @@ class ButtonsPage(QWidget):
     def _select(self, i: int, btn: Button):
         cat, mouse, func, key, _mc, _ = self.rows[i]
         desc = btn.describe()
-        if btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
+        if btn.kind() == "disabled":
+            cat.setCurrentText("Nothing")
+        elif btn.kind() == "key" and btn.raw[3] in macros.TRIGGER_USAGE.values() and btn.raw[2] == 0:
             cat.setCurrentText("Macro")
         elif btn.kind() == "key":
             cat.setCurrentText("Key combo")
@@ -416,8 +417,6 @@ class ButtonsPage(QWidget):
             cat.setCurrentText("Function")
             if btn.kind() == "special" and btn.raw[1] == 0x07:
                 desc = "DPI shift (hold)"
-            elif btn.kind() == "disabled":
-                desc = "Disabled"
             if func.findText(desc) < 0:
                 func.addItem(f"(keep: {desc})")
                 desc = f"(keep: {desc})"
@@ -445,6 +444,8 @@ class ButtonsPage(QWidget):
             elif t == "Function":
                 f = func.currentText()
                 out.append(orig if f.startswith("(keep") else FACTORIES[f]())
+            elif t == "Nothing" or (t == "Key combo" and not key.text().strip()):
+                out.append(Button.disabled())  # an empty key combo does nothing too
             elif t == "Key combo":
                 try:
                     usage, mods = parse_key_combo(key.text())
