@@ -329,13 +329,21 @@ class MacroEngine:
         self._q: queue.Queue = queue.Queue()
         self.reload()
         self.io = backend()
-        self.io.listen(self._q.put, lambda trig: trig in self.compiled)
+        self.hold = lambda: False   # True: a trigger is caught but not played (Glide's Buttons page identifies it)
+        self.on_trigger = None      # called with each trigger caught (from the input thread)
+        self.io.listen(self._caught, lambda trig: trig in self.compiled)
         threading.Thread(target=self._player, daemon=True, name="macro-player").start()
 
     @property
     def problem(self) -> str:
         """Why macros cannot work right now (e.g. missing Linux permissions), or ''."""
         return self.io.problem
+
+    def _caught(self, trig: str) -> None:
+        if self.on_trigger:
+            self.on_trigger(trig)
+        if not self.hold():
+            self._q.put(trig)
 
     def reload(self) -> None:
         compiled = {}

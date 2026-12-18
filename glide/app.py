@@ -9,7 +9,7 @@ import time
 from dataclasses import astuple
 from pathlib import Path
 
-from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMetaObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QTextCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFrame,
@@ -25,6 +25,7 @@ from .platform import devices as sysdevices, system
 from .platform.rawcount import AVAILABLE as RAW_OK, HOTKEYS, RawCounter
 
 if RAW_OK:
+    from .platform.win_buttons import ButtonWatcher, glide_in_front
     from .platform.win_record import RawRecorder
 from .logitech.onboard import NEW_LAYOUT, Button, parse_key_combo, key_label
 from .worker import State, start_worker
@@ -279,7 +280,7 @@ class MouseDiagram(QWidget):
         super().__init__()
         self.setFixedSize(190, 264)
         self.masks: list[int] = []
-        self.lit = -1
+        self.lit: set[int] = set()
         self._timer = QTimer(self, singleShot=True, interval=900)
         self._timer.timeout.connect(lambda: self._light(-1))
 
@@ -289,11 +290,19 @@ class MouseDiagram(QWidget):
         self.setVisible(len(buttons) == 5)
 
     def _light(self, i: int):
-        self.lit = i
+        self.lit = {i} if i >= 0 else set()
         self.pressed.emit(i)
         self.update()
 
+    def light(self, hits: list[int]):
+        """Light these stored buttons for a moment."""
+        self.lit = set(hits)
+        self.update()
+        self._timer.start()
+
     def mousePressEvent(self, e):
+        if RAW_OK:
+            return  # the Buttons page sees every press of the mouse itself (any button, any action)
         mask = self.QT_MASK.get(e.button(), 0)
         i = self.masks.index(mask) if mask and mask in self.masks else -1
         self._light(i)
@@ -317,12 +326,13 @@ class MouseDiagram(QWidget):
                 shape.addRect(r)
                 shape = shape.intersected(body)
             p.setPen(QColor("#3a3d44"))
-            p.setBrush(QColor("#2b5cff") if i == self.lit else QColor("#3a3d44") if i in self.SIDE + (2,) else QColor("#34373e"))
+            p.setBrush(QColor("#2b5cff") if i in self.lit else QColor("#3a3d44") if i in self.SIDE + (2,) else QColor("#34373e"))
             p.drawPath(shape)
             p.setPen(QColor("white"))
             p.drawText(r, Qt.AlignCenter, str(i + 1))
         p.setPen(QColor("#9a9ca3"))
-        p.drawText(QRectF(0, 244, 190, 20), Qt.AlignCenter, "Press a mouse button here")
+        p.drawText(QRectF(0, 244, 190, 20), Qt.AlignCenter,
+                   "Press a button on the mouse" if RAW_OK else "Press a mouse button here")
 
 
 class ButtonsPage(QWidget):
@@ -342,12 +352,17 @@ class ButtonsPage(QWidget):
         body = QHBoxLayout()
         body.addLayout(self.grid, 1)
         body.addWidget(self.diagram, 0, Qt.AlignTop)
+        hint = ("Press a button on the mouse: its row lights up. Here its macro or key combo does nothing. "
+                "DPI buttons and buttons set to Nothing send nothing the PC can see." if RAW_OK else "")
         v.addWidget(card(label("Stored in the mouse", "h2"),
                          label("Key combos and media keys work on any PC. Macros (several steps, text, delays) "
                                "need this app running in the tray.", "muted"),
+                         *([label(hint, "muted")] if hint else []),
                          body))
         v.addStretch()
         self._macros: dict = {}
+        self.live: list[Button] = []   # what each button sends now (saved in the mouse), to find a pressed one
+        self._unlight = QTimer(self, singleShot=True, interval=900, timeout=lambda: self._flash(-1))
 
     def load(self, s: State):
         while self.grid.count():
@@ -355,6 +370,7 @@ class ButtonsPage(QWidget):
             if w:
                 w.deleteLater()
         self.rows = []
+        self.live = list(s.profile.buttons)
         for i, (name, btn) in enumerate(zip(s.button_names, s.profile.buttons)):
             cat = QComboBox()
             cat.addItems(CATEGORIES)
@@ -364,7 +380,7 @@ class ButtonsPage(QWidget):
             func.addItems([a[0] for a in FUNCTION_ACTIONS])
             key = QLineEdit(placeholderText="e.g. Ctrl+Shift+S (empty: does nothing)")
             mc = QComboBox()
-            self.grid.addWidget(QLabel(f"{i + 1}. {name}"), i, 0)
+            self.grid.addWidget(QLabel(f"{i + 1}. {name}", styleSheet="padding: 2px 8px;"), i, 0)
             self.grid.addWidget(cat, i, 1)
             for w in (mouse, func, key, mc):
                 self.grid.addWidget(w, i, 2)
@@ -382,10 +398,30 @@ class ButtonsPage(QWidget):
                 trig = next(k for k, u in macros.TRIGGER_USAGE.items() if u == btn.raw[3])
                 mc.setCurrentIndex(max(0, mc.findData(trig)))
 
-    def _flash(self, lit: int):
+    def _flash(self, lit):
+        """Highlight row(s) lit (an index, a list of them, or -1 for none)."""
+        lit = set(lit) if isinstance(lit, (list, set, tuple)) else {lit}
         for i in range(len(self.rows)):
-            w = self.grid.itemAtPosition(i, 0).widget()
-            w.setStyleSheet("color: #6f93ff; font-weight: 600;" if i == lit else "")
+            item = self.grid.itemAtPosition(i, 0)
+            if item and item.widget():
+                item.widget().setStyleSheet("background: #2b5cff; color: white; font-weight: 600; border-radius: 6px; "
+                                            "padding: 2px 8px;" if i in lit else "padding: 2px 8px;")
+
+    def light(self, kind: str, value: int):
+        """A button of the mouse was pressed: light every row whose saved action sends this."""
+        def sends(b: Button) -> bool:
+            if kind == "mouse":
+                return b.kind() == "mouse" and int.from_bytes(b.raw[2:4], "big") == value
+            if kind == "key":
+                return b.kind() == "key" and b.raw[3] == value
+            return b.kind() == "consumer" and int.from_bytes(b.raw[2:4], "big") == value
+        hits = [i for i, b in enumerate(self.live) if sends(b)]
+        if not hits:
+            return
+        self._flash(hits)
+        self._unlight.start()
+        if self.diagram.isVisible():
+            self.diagram.light(hits)
 
     def set_macros(self, m: dict):
         self._macros = m
@@ -1161,6 +1197,7 @@ class DevicePage(QWidget):
 
 
 class Window(QMainWindow):
+    trigger_seen = Signal(str)     # a macro trigger key (F13..F24) caught, from the input thread
     request_save = Signal(object)  # queued to the worker thread
     request_dpi = Signal(int)
     request_select = Signal(str)
@@ -1216,6 +1253,15 @@ class Window(QMainWindow):
         self._open_after_load: str | None = None
         self._auto = True                 # until the user picks something: open the first device's settings
         self.sidebar.opened.connect(lambda t: self._open(t, user=True))
+        # Buttons page: find the pressed button; its macro / key combo must not act inside Glide meanwhile
+        self.identifying = False
+        self.watcher = ButtonWatcher() if RAW_OK else None
+        if self.watcher:
+            self.watcher.seen.connect(lambda k, v: self.buttons.light(k, v))
+            engine.hold = lambda: self.identifying and glide_in_front()
+            engine.on_trigger = self.trigger_seen.emit
+            self.trigger_seen.connect(lambda t: self.identifying and self.buttons.light("key", macros.TRIGGER_USAGE[t]))
+            QApplication.instance().installEventFilter(self)
         self.device_page.open_page.connect(lambda n: self._open(("page", self.device_page.key, n), user=True))
         self._refresh()
         self.statusBar().showMessage("Starting…")
@@ -1236,6 +1282,7 @@ class Window(QMainWindow):
         self.worker.disconnected.connect(self._disconnected)
         self.worker.status.connect(lambda m: self.statusBar().showMessage(m))
         self.worker.battery.connect(self._battery)
+        self.worker.saved.connect(lambda s: setattr(self.buttons, "live", list(s.profile.buttons)) if s.profile else None)
         self.worker.saved.connect(lambda s: (self.save_btn.setEnabled(False), self.dpi.show_current(s),
                                              self.aim.set_mouse_dpi(s.current_dpi)))
         self.request_save.connect(self.worker.save)
@@ -1349,9 +1396,33 @@ class Window(QMainWindow):
                     return
                 self._open_after_load = info.key
         self.target = target
+        self._identify()
         page = self.pages.get(target[2] if target[0] == "page" else target[:1] if target[0] != "tool" else target)
         self.stack.setCurrentWidget(self._scroll[id(page)])
         self._refresh()
+
+    def _identify(self):
+        """Watch the edited mouse while its Buttons page is shown (and nothing else uses Raw Input)."""
+        if not self.watcher:
+            return
+        busy = (self.macros.recorder and self.macros.recorder.counting) or \
+               (self.aim.counter and self.aim.counter.counting)
+        info = self._info(self.target[1]) if self.target[0] == "page" else None
+        on = (info is not None and self.target[2] == "Buttons" and self.state is not None
+              and self.state.key == info.key and not busy)
+        if on:
+            pids = set(re.findall(r"\(([0-9A-Fa-f]{4})\)", info.connection))
+            self.identifying = self.watcher.start(pids)
+        else:
+            self.identifying = False
+            self.watcher.stop()
+
+    def eventFilter(self, obj, e):
+        # keys the mouse itself sends (a key combo on a button) do nothing in Glide while identifying
+        if self.identifying and e.type() in (QEvent.KeyPress, QEvent.KeyRelease) and \
+                e.nativeVirtualKey() in self.watcher.mouse_vks:
+            return True
+        return False
 
     def _choose(self, key: str) -> bool:
         """Start loading another device. False if the user keeps unsaved changes instead."""
@@ -1401,6 +1472,7 @@ class Window(QMainWindow):
             pages = device_pages(info, s)
             self._open(("page", s.key, pages[0]) if pages else ("device", s.key))
         else:
+            self._identify()
             self._refresh()
 
     def _disconnected(self, reason: str):
@@ -1410,6 +1482,7 @@ class Window(QMainWindow):
         self._set_editable(False)
         self.save_btn.setEnabled(False)
         self.statusBar().showMessage(reason + " Checking again every 5 s.")
+        self._identify()
         if self.target[0] == "page" and self.target[1] == gone:
             self._open(("device", gone))
         else:
@@ -1448,6 +1521,8 @@ class Window(QMainWindow):
         self.engine.stop()
         self.aim.shutdown()
         self.macros.shutdown()
+        if self.watcher:
+            self.watcher.stop()
         self.tray.hide()
         QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
         self.thread.quit()
