@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QStackedWidget, QSystemTrayIcon, QMenu, QVBoxLayout, QWidget)
 
 from . import aim, macros
+from .macro_editor import FunctionBar, MacroEdit
 from .platform import devices as sysdevices, system
 from .platform.rawcount import AVAILABLE as RAW_OK, HOTKEYS, RawCounter
 from .logitech.onboard import NEW_LAYOUT, Button, parse_key_combo, key_label
@@ -39,6 +41,10 @@ QLabel#muted { color: #9a9ca3; }
 QPushButton { background: #2c2e34; border: 1px solid #3a3d44; border-radius: 6px; padding: 6px 14px; }
 QPushButton:hover { background: #34373e; }
 QPushButton#primary { background: #2b5cff; border: none; color: white; font-weight: 600; }
+QPushButton#chip { background: #1e2a4a; border: 1px solid #2b3d6e; color: #9db8ff; padding: 3px 10px;
+    border-radius: 11px; font-family: Consolas; }
+QPushButton#chip:hover { background: #2b3d6e; color: white; }
+QPushButton#chip:disabled { background: #1e1f23; border-color: #2c2e34; color: #6d7078; }
 QPushButton#primary:disabled { background: #2c2e34; color: #6d7078; }
 QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit, QPlainTextEdit { background: #17181b; border: 1px solid #3a3d44; border-radius: 6px;
     padding: 4px 6px; selection-background-color: #2b5cff; }
@@ -746,20 +752,21 @@ class MacrosPage(QWidget):
         left.addWidget(delete)
         right = QVBoxLayout()
         self.name = QLineEdit(placeholderText="Name")
-        self.script = QPlainTextEdit()
-        self.script.setFont(QFont("Consolas", 10))
-        self.script.setPlaceholderText("Ctrl+C\nwait 50\ntext: hello\ndown Shift\nup Shift")
+        self.script = MacroEdit()
+        self.script.setPlaceholderText('press("Ctrl+C")\nwait(50)\ntext("hello")\nrepeat(3):\n    press("Space")')
+        self.funcs = FunctionBar()
+        self.funcs.chosen.connect(self.script.insert_function)
         self.msg = label("", "muted")
         test = QPushButton("Test (plays in 3 s)")
         right.addWidget(self.name)
+        right.addWidget(self.funcs)
         right.addWidget(self.script, 1)
         right.addWidget(self.msg)
         right.addWidget(test, 0, Qt.AlignLeft)
         h.addLayout(left)
         h.addLayout(right, 1)
-        v.addWidget(card(label("Steps, one per line: a key combo (Ctrl+C), text: …, wait <ms>, "
-                               "down <key> / up <key>. Assign a macro to a button on the Buttons page.",
-                               "muted"), h), 1)
+        v.addWidget(card(label("One function per line. Type to get suggestions, or click a function. "
+                               "Assign a macro to a button on the Buttons page.", "muted"), h), 1)
         self.problem = label("", "")
         self.problem.setStyleSheet("color: #ff6b6b;")
         self.problem.hide()
@@ -796,8 +803,9 @@ class MacrosPage(QWidget):
     def _show(self, _row: int):
         k = self._current()
         enabled = k is not None
-        for w in (self.name, self.script):
+        for w in (self.name, self.script, self.funcs):
             w.setEnabled(enabled)
+        for w in (self.name, self.script):
             w.blockSignals(True)
         self.name.setText(self.data[k]["name"] if enabled else "")
         self.script.setPlainText(self.data[k]["script"] if enabled else "")
@@ -807,13 +815,16 @@ class MacrosPage(QWidget):
 
     def _validate(self) -> bool:
         try:
-            n = len(macros.parse(self.script.toPlainText()))
+            n = macros.count_steps(macros.parse(self.script.toPlainText()))
             self.msg.setText(f"{n} step{'s' * (n != 1)}, OK" if self._current() else "")
             self.msg.setStyleSheet("")
+            self.script.mark_error(0)
             return True
         except ValueError as e:
             self.msg.setText(str(e))
             self.msg.setStyleSheet("color: #ff6b6b;")
+            line = re.match(r"line (\d+)", str(e))
+            self.script.mark_error(int(line.group(1)) if line else 0)
             return False
 
     def _edit(self):

@@ -2,22 +2,28 @@
 catches that key (Windows: low-level keyboard hook; Linux: evdev) and the macro plays through the
 backend's injector (Windows: SendInput; Linux: uinput).
 
-Macro script, one step per line:
-    Ctrl+C          tap a key combo
-    text: hello     type text
-    wait 50         pause, ms
-    down Shift      hold a key
-    up Shift        release it
+Macro script: one function call per line, Python-like.
+    press("Ctrl+C")     tap keys together
+    text("hello")       type text
+    wait(50)            pause, ms
+    down("Shift")       hold a key
+    up("Shift")         release it
+    repeat(3):          run the indented lines below 3 times
+        press("Space")
     # comment
+The first syntax (Ctrl+C, text: hello, wait 50, down Shift, up Shift) still works line by line.
 """
 from __future__ import annotations
 
+import ast
+import io
 import json
 import os
 import queue
 import sys
 import threading
 import time
+import tokenize
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -50,40 +56,156 @@ def key_name(name: str) -> str:
 
 
 # --- script -------------------------------------------------------------------
+# name -> (snippet the editor inserts, example, one-line help). Order = order shown in the editor.
+FUNCTIONS = {
+    "press": ('press("")', 'press("Ctrl+C")', "tap keys together"),
+    "text": ('text("")', 'text("hello")', "type text"),
+    "wait": ("wait(50)", "wait(50)", "pause, in ms"),
+    "down": ('down("")', 'down("Shift")', "hold a key down"),
+    "up": ('up("")', 'up("Shift")', "release a held key"),
+    "repeat": ("repeat(3):", "repeat(3):", "run the indented lines below n times"),
+}
+MAX_REPEAT = 1000
+
+
+def _strip_comment(line: str) -> str:
+    """The line without a trailing # comment ('#' inside a string is kept)."""
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(line).readline):
+            if tok.type == tokenize.COMMENT:
+                return line[:tok.start[1]].rstrip()
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return line.rstrip()
+
+
+def _call(code: str) -> tuple[str, list]:
+    """'press("Ctrl+C")' -> ('press', ['Ctrl+C']). Only plain values are allowed as arguments."""
+    try:
+        node = ast.parse(code, mode="eval").body
+    except SyntaxError:
+        raise ValueError("not a valid call, e.g. press(\"Ctrl+C\")") from None
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.keywords:
+        raise ValueError("expected a call like wait(50)")
+    name = node.func.id
+    if name not in FUNCTIONS:
+        raise ValueError(f"unknown function '{name}' (use {', '.join(FUNCTIONS)})")
+    try:
+        args = [ast.literal_eval(a) for a in node.args]
+    except ValueError:
+        raise ValueError(f"{name}(): arguments must be text in quotes or numbers") from None
+    return name, args
+
+
+def _one(name: str, args: list, want: type, what: str):
+    if len(args) != 1 or not isinstance(args[0], want) or isinstance(args[0], bool):
+        raise ValueError(f"{name}() takes {what}, e.g. {FUNCTIONS[name][1]}")
+    return args[0]
+
+
+def _step(name: str, args: list) -> tuple:
+    if name == "press":
+        if not args or not all(isinstance(a, str) for a in args):
+            raise ValueError('press() takes keys in quotes, e.g. press("Ctrl+C")')
+        keys = [key_name(k) for a in args for k in a.split("+") if k.strip()]
+        if not keys:
+            raise ValueError('press() needs a key, e.g. press("Enter")')
+        return ("combo", keys)
+    if name == "text":
+        return ("text", _one(name, args, str, "text in quotes"))
+    if name == "wait":
+        ms = _one(name, args, (int, float), "a number of ms")
+        if not 0 <= ms <= 60000:
+            raise ValueError("wait() must be 0..60000 ms")
+        return ("wait", int(ms))
+    if name in ("down", "up"):
+        return (name, key_name(_one(name, args, str, "one key in quotes")))
+    n = _one(name, args, int, "a whole number")
+    if not 1 <= n <= MAX_REPEAT:
+        raise ValueError(f"repeat() must be 1..{MAX_REPEAT}")
+    return ("repeat", n, [])
+
+
+def _legacy(s: str) -> tuple:
+    """A line in the first syntax: Ctrl+C / text: hello / wait 50 / down Shift / up Shift."""
+    low = s.lower()
+    if low.startswith("text:"):
+        return ("text", s[5:].lstrip())
+    if low.startswith("wait"):
+        ms = int(s[4:].strip().removesuffix("ms"))
+        if not 0 <= ms <= 60000:
+            raise ValueError("wait must be 0..60000 ms")
+        return ("wait", ms)
+    if low.startswith("down "):
+        return ("down", key_name(s[5:]))
+    if low.startswith("up "):
+        return ("up", key_name(s[3:]))
+    return ("combo", [key_name(p) for p in s.split("+")])
+
+
 def parse(script: str) -> list[tuple]:
-    """Validate and compile a macro script. Raises ValueError with the line number."""
-    steps = []
-    for no, line in enumerate(script.splitlines(), 1):
-        s = line.strip()
-        if not s or s.startswith("#"):
+    """Validate and compile a macro script. Raises ValueError with the line number.
+    Steps: ("combo", keys), ("text", s), ("wait", ms), ("down", key), ("up", key), ("repeat", n, steps)."""
+    top: list = []
+    stack = [(-1, top)]          # (indent of the block's lines, its step list); -1 = not known yet
+    opened = False               # the previous line was repeat(...): the next must be indented more
+    for no, raw in enumerate(script.expandtabs(4).splitlines(), 1):
+        code = _strip_comment(raw)
+        if not code.strip():
             continue
-        low = s.lower()
+        indent = len(code) - len(code.lstrip())
+        s = code.strip()
         try:
-            if low.startswith("text:"):
-                steps.append(("text", s[5:].lstrip()))
-            elif low.startswith("wait"):
-                ms = int(s[4:].strip().removesuffix("ms"))
-                if not 0 <= ms <= 60000:
-                    raise ValueError("wait must be 0..60000 ms")
-                steps.append(("wait", ms))
-            elif low.startswith("down "):
-                steps.append(("down", key_name(s[5:])))
-            elif low.startswith("up "):
-                steps.append(("up", key_name(s[3:])))
+            if opened:
+                if indent <= stack[-2][0]:
+                    raise ValueError("indent the lines under repeat(...):")
+                stack[-1] = (indent, stack[-1][1])
+                opened = False
             else:
-                steps.append(("combo", [key_name(p) for p in s.split("+")]))
+                while len(stack) > 1 and indent < stack[-1][0]:
+                    stack.pop()
+                if indent != max(stack[-1][0], 0):
+                    raise ValueError("unexpected indent")
+            if stack[-1][0] < 0:
+                stack[-1] = (indent, stack[-1][1])
+            block = s.endswith(":")
+            if "(" in s:
+                step = _step(*_call(s[:-1].rstrip() if block else s))
+            elif block:
+                raise ValueError("only repeat(n): opens a block")
+            else:
+                step = _legacy(s)
+            if step[0] == "repeat" and not block:
+                raise ValueError("repeat(n) needs a ':' at the end and indented lines below")
+            if block and step[0] != "repeat":
+                raise ValueError("only repeat(n): ends with ':'")
+            stack[-1][1].append(step)
+            if step[0] == "repeat":
+                stack.append((-1, step[2]))
+                opened = True
         except ValueError as e:
             raise ValueError(f"line {no}: {e}") from None
-    return steps
+    if opened:
+        raise ValueError("repeat(...): needs indented lines below it")
+    return top
+
+
+def count_steps(steps: list) -> int:
+    return sum(1 + (count_steps(s[2]) if s[0] == "repeat" else 0) for s in steps)
 
 
 def play(steps: list[tuple], out=None) -> None:
     """Run compiled steps through an injector (default: this platform's)."""
     out = out or backend()
     held: list[str] = []
-    try:
-        for op, arg in steps:
-            if op == "text":
+
+    def run(steps):
+        for step in steps:
+            op, arg = step[0], step[1]
+            if op == "repeat":
+                for _ in range(arg):
+                    run(step[2])
+            elif op == "text":
                 out.text(arg)
             elif op == "wait":
                 time.sleep(arg / 1000)
@@ -100,6 +222,9 @@ def play(steps: list[tuple], out=None) -> None:
                 for k in reversed(arg):
                     out.key(k, up=True)
                 time.sleep(0.01)
+
+    try:
+        run(steps)
     finally:
         for k in reversed(held):  # never leave a key stuck down
             out.key(k, up=True)

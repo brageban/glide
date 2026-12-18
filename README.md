@@ -7,7 +7,7 @@ Glide running, on any PC. Only multi-step macros need Glide in the tray. One ins
 brings the open window forward.
 
 ## Use
-**Windows:** run `dist\Glide\Glide.exe`. Close G HUB first (both writing to the mouse at once is undefined).
+**Windows:** download `Glide-windows.zip`, unpack it anywhere and run `Glide\Glide.exe`; nothing to install. Close G HUB first (both writing to the mouse at once is undefined).
 
 **Linux:** unpack `Glide-linux-x86_64.tar.gz`, run `./install.sh` (asks for sudo once to install the udev rule
 `70-glide.rules`, which gives your user access to Logitech devices and `/dev/uinput`), replug the receiver, start
@@ -19,7 +19,7 @@ Glide from the app menu or `glide`. Built on Debian 12 (glibc 2.36): Ubuntu 22.0
 | Sensitivity | 5 DPI stages (the DPI button cycles them), default stage, DPI-shift stage, polling rate. Edits apply live; **Save to mouse** keeps them |
 | Buttons | Per button, pick a category (Button, Function, Key combo, Macro), then the action: mouse click; DPI, media key or disabled; key combo; macro. One button must stay Left click |
 | Lighting | Fixed colour or off, per zone. Warns when Windows Dynamic Lighting overrides it |
-| Macros | Script per macro (`Ctrl+C`, `text: hi`, `wait 50`, `down Shift`, `up Shift`). Optional start at login |
+| Macros | Script per macro, one function per line: `press("Ctrl+C")`, `text("hi")`, `wait(50)`, `down("Shift")`, `up("Shift")`, `repeat(3):` with indented lines. Suggestions while typing, colours, a button per function. Optional start at login |
 | Aim | True in-game sensitivity (cm/360) from game, in-game sensitivity and DPI: Overwatch 2, Valorant, CS2, Apex, Call of Duty, or any game. Measure a 360 in the game (F9 + raw mouse counts, Windows) to check it or to find an unlisted game's yaw |
 
 On first connect each mouse's original memory is backed up to `%APPDATA%\Glide\backups\` (Linux:
@@ -47,10 +47,14 @@ Other brands use their own protocols; a driver would go next to `glide/logitech/
 | `linux/` | udev rule, installer, Dockerfile for the Linux build |
 
 ## Build
-Windows (makes `.venv` if needed, installs PySide6 and PyInstaller, builds `dist\Glide\Glide.exe`):
+Windows, with Python 3 on PATH (no venv): installs PySide6-Essentials and PyInstaller, builds `dist\Glide\Glide.exe`
+and `dist\Glide-windows.zip`.
 ```
 powershell -ExecutionPolicy Bypass -File windows\build.ps1
+powershell -ExecutionPolicy Bypass -File windows\shortcut.ps1     # desktop shortcut (-Source: run from source)
 ```
+Run from source: `python -m pip install PySide6-Essentials`, then `python run.py`.
+
 Linux (from any OS with Docker):
 ```
 docker build -t glide-linux-build linux
