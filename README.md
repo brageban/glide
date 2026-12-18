@@ -42,14 +42,13 @@ Other brands use their own protocols; a driver would go next to `glide/logitech/
 | `glide/platform/` | OS parts: macro input (`win_input.py`, `linux_input.py`), autostart and Dynamic Lighting (`system.py`) |
 | `glide/worker.py` | Background thread: device discovery and all mouse I/O |
 | `glide/app.py` | Qt window |
+| `windows/` | Build script for the Windows build |
 | `linux/` | udev rule, installer, Dockerfile for the Linux build |
 
 ## Build
-Windows:
+Windows (makes `.venv` if needed, installs PySide6 and PyInstaller, builds `dist\Glide\Glide.exe`):
 ```
-python -m venv .venv
-.venv\Scripts\python -m pip install hidapi PySide6 pyinstaller
-.venv\Scripts\python -m PyInstaller --noconfirm --windowed --onedir --name Glide --icon icon.ico run.py
+powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 Linux (from any OS with Docker):
 ```

@@ -1,4 +1,4 @@
-"""Minimal HID++ 2.0 transport for Logitech receivers and mice (hidapi; Windows and Linux).
+"""Minimal HID++ 2.0 transport for Logitech receivers and mice (hidraw on Linux, system hid.dll on Windows).
 
 Windows splits the receiver's vendor interface into two HID collections with separate paths:
 usage 0xFF00/1 = short reports (0x10, 7 bytes), usage 0xFF00/2 = long reports (0x11, 20 bytes).
@@ -16,7 +16,8 @@ if sys.platform.startswith("linux"):
     # stop moving). 'hidraw' uses the kernel's hidraw nodes and leaves the mouse working.
     import hidraw as hid
 else:
-    import hid
+    # Windows: system hid.dll through ctypes. The 'hidapi' package's unsigned hid.pyd is blocked by Smart App Control.
+    from ..platform import winhid as hid
 
 LOGI_VID = 0x046D
 SHORT, LONG = 0x10, 0x11
