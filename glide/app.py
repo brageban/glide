@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
@@ -85,8 +86,13 @@ def label(text: str, obj: str = "") -> QLabel:
     return l
 
 
+ICON_FILE = Path(__file__).with_name("icon.png")  # also bundled by windows/build.ps1
+
+
 def app_icon() -> QIcon:
-    pm = QPixmap(64, 64)
+    if ICON_FILE.exists():
+        return QIcon(str(ICON_FILE))
+    pm = QPixmap(64, 64)  # fallback if the file is missing: the same mouse shape, drawn
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
@@ -911,7 +917,13 @@ def _wake_first_instance() -> None:
 
 
 def main():
+    if sys.platform == "win32":
+        # Own taskbar identity: run through pythonw.exe, Windows would otherwise group the window under Python and
+        # show Python's icon. With its own ID the taskbar shows the window icon (Glide's).
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Glide.Glide")
     app = QApplication(sys.argv)
+    app.setWindowIcon(app_icon())
     app.setApplicationName(APP)
     app.setDesktopFileName("glide")  # matches glide.desktop: the dock shows its icon, not a generic one
     app.setQuitOnLastWindowClosed(False)
